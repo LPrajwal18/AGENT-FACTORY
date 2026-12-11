@@ -29,3 +29,29 @@ Actions (UI calls these when they exist, otherwise shows a mock toast):
 | Live trace stream | `GET /api/runs/{run_id}/events` (SSE of `TraceEvent`) |
 
 Already live: `GET /api/health`, `GET /api/providers`, `GET|POST /api/settings`.
+
+Router routes. "Local" routes answer 403 unless the request comes from this machine.
+
+| Area | Route | Notes |
+|---|---|---|
+| Company (team) | `GET /api/team` | brief team, plus `org`, `roster`, `hiring_log` merged from the company |
+| | `GET /api/team/org` | `{agents, edges}`: CEO plus roster by role |
+| | `GET /api/team/roster[?status=active\|benched\|fired]` | employees with rank, version, score, success rate, cost per success, skills, memory scope |
+| | `GET /api/team/log[?limit=100]` | hiring log, newest first: hire, promote, retrain, bench, unbench, fire, replace, each with a reason |
+| | `GET /api/team/employees/{id}` | one employee with prompt versions and log |
+| | `POST /api/team/review` | local; runs a performance review now, returns the decisions |
+| | `POST /api/team/employees/{id}/bench\|unbench\|fire` | local; owner override, logged |
+| Fleet | `GET /api/fleet[?team=]` | deployed teams with versions, health and run stats |
+| | `GET /api/fleet/{id}` | one team |
+| | `POST /api/fleet/deploy {"template": str, "brief"?: str} \| {"blueprint": {...}}` | local; optional `name`, `cron`, `long_running`; 201 |
+| | `POST /api/fleet/{id}/rollback {"version": str}` | local |
+| | `POST /api/fleet/{id}/run` | local; 202 |
+| | `POST /api/fleet/{id}/pause`, `POST /api/fleet/{id}/resume` | local |
+| Connectors | `GET /api/connectors` | local; `{connectors, sync_sources}` |
+| | `GET /api/connectors/{id}/check` | local; live credential check |
+| | `POST /api/connectors/github {"token": str}`, `POST /api/connectors/slack {"token": str}` | local; token is verified before it is saved |
+| | `POST /api/connectors/google/client {"client_id", "client_secret"}` | local; returns `redirect_uri` |
+| | `GET /api/connectors/google/start` → `GET /api/connectors/google/callback` | local; OAuth consent, returns to Settings |
+| | `DELETE /api/connectors/{id}` | local |
+| | `POST /api/connectors/sync-sources {"github"?, "gmail"?, "drive"?, "sql"?}` | local; replaces the sync sources |
+| | `POST /api/connectors/sync` | local; sync now (when memory is configured) |
