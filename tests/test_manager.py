@@ -141,7 +141,7 @@ def test_roles_tools_resolve_in_registry():
     from agent_factory.manager import ROLES
     from agent_factory.tools import default_registry
 
-    reg = default_registry().tools
+    reg = default_registry(memory=object()).tools
     for role, (_, tools, level) in ROLES.items():
         for name in tools:
             assert name in reg, f"{role}: {name} is not a registry tool"

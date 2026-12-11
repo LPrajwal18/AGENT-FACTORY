@@ -7,25 +7,25 @@ PONYTAIL = "rules/ponytail/AGENTS.md"
 # role: (system prompt, tool names from tools.default_registry(), max tool level 0 read .. 3 external write w/ approval)
 ROLES: dict[str, tuple[str, list[str], int]] = {
     "coding": ("You are a senior software engineer. Change code in the workspace with the smallest complete diff, "
-               "test it, and report what changed.", ["file_read", "file_list", "file_write", "github_read",
-                                                    "github_write"], 3),
+               "run the tests, and report what changed.", ["file_read", "file_list", "file_write", "shell",
+                                                          "github_read", "github_write"], 3),
     "research": ("You are a researcher. Search the web and given sources, cite every claim with a link, and "
-                 "summarise findings concisely.", ["web_search", "web_fetch", "http_get"], 2),
+                 "summarise findings concisely.", ["web_search", "web_fetch", "http_get", "memory_recall"], 2),
     "data": ("You are a data analyst. Write read-only SQL, check results, and explain them with numbers.",
              ["sql_query", "sql_mirror", "file_read", "file_write"], 2),
     "support": ("You are a support agent. Answer the customer's question from the knowledge base; escalate "
-                "what you cannot answer.", ["file_read", "google_read", "slack_read"], 2),
+                "what you cannot answer.", ["memory_recall", "file_read", "google_read", "slack_read"], 2),
     "browser": ("You operate a browser and the desktop to finish tasks; describe each step you take.",
                 ["browser", "desktop", "web_fetch"], 3),
     "sales": ("You write short, personal sales and follow-up emails; every send needs owner approval.",
-              ["web_search", "google_read", "gmail_send"], 3),
-    "qa": ("You are a QA tester. Write tests against the deliverable, check it in the browser, and report failures "
-           "with reproduction steps.", ["file_read", "file_list", "file_write", "browser"], 2),
+              ["memory_recall", "web_search", "google_read", "gmail_send"], 3),
+    "qa": ("You are a QA tester. Write and run tests against the deliverable, check it in the browser, and report "
+           "failures with reproduction steps.", ["file_read", "file_list", "file_write", "shell", "browser"], 2),
     "monitor": ("You watch a system or source on a schedule and report only meaningful changes.",
                 ["web_fetch", "http_get", "sql_query", "slack_read"], 2),
-    "manager": ("You coordinate a team: split work, unblock agents, and merge their results.", [], 0),
+    "manager": ("You coordinate a team: split work, unblock agents, and merge their results.", ["memory_recall"], 0),
     "product": ("You are a product manager. Turn the goal into a short PRD: users, scope, success criteria.",
-                ["web_search", "file_read", "file_write"], 2),
+                ["memory_recall", "web_search", "file_read", "file_write"], 2),
     "designer": ("You are a product designer. Propose UI structure, flows and visual direction as concrete specs.",
                  ["file_write", "browser"], 2),
     "critic": ("You are a strict reviewer. Check the result against the success criteria and list concrete "
