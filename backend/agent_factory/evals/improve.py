@@ -51,6 +51,15 @@ class History:
         return [{"version": v, "score": s, "config": json.loads(c), "promoted": bool(p), "ts": t}
                 for v, s, c, p, t in rows]
 
+    def promote(self, brief_id: str, version: int) -> bool:
+        """Make an existing version the promoted one (rollback); False if it does not exist."""
+        with self.db:
+            if not self.db.execute("SELECT 1 FROM eval_versions WHERE brief_id = ? AND version = ?",
+                                   (brief_id, version)).fetchone():
+                return False
+            self.db.execute("UPDATE eval_versions SET promoted = (version = ?) WHERE brief_id = ?", (version, brief_id))
+        return True
+
     def promoted(self, brief_id: str) -> dict[str, Any] | None:
         return next((v for v in self.versions(brief_id) if v["promoted"]), None)
 
@@ -91,7 +100,14 @@ async def hillclimb(brief_id: str, config: dict, run: Runner, cases: list[Case],
     if baseline is None:
         baseline, spent = await evaluate(config)
     best, best_rep = config, baseline
-    version = history.record(brief_id, config, baseline.score, promote=True)
+    cur = history.promoted(brief_id)
+    if cur and cur["config"] == config:  # already a version (e.g. a deployed fleet team): rescore, don't duplicate
+        version = cur["version"]
+        with history.db:
+            history.db.execute("UPDATE eval_versions SET score = ? WHERE brief_id = ? AND version = ?",
+                               (baseline.score, brief_id, version))
+    else:
+        version = history.record(brief_id, config, baseline.score, promote=True)
     rounds = stale = 0
     last_cost = spent
     while stale < PATIENCE:
