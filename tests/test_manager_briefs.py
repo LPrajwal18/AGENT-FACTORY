@@ -179,6 +179,20 @@ def test_agent_failure_replans_then_emails(tmp_path):
     assert evs[-1].data["error"] and len(sent) == 1
 
 
+def test_templates_cover_role_families_and_validate():
+    from agent_factory.manager import TEMPLATES, template, templates
+
+    assert len(TEMPLATES) == 8
+    families = {r for t in templates() for r in t["agents"]}
+    assert {"coding", "research", "data", "support", "browser", "sales", "monitor", "product", "designer"} <= families
+    for tid, t in TEMPLATES.items():
+        bp = template(tid)
+        assert [a.role for a in bp.agents[:-1]] == [m["role"] for m in t["plan"]["team"]], tid  # nothing dropped
+        assert bp.triggers == t["plan"]["triggers"] and bp.budget == t["plan"]["budget"], tid
+        assert len(bp.edges) == sum(len(m.get("after", [])) for m in t["plan"]["team"]), tid
+    assert template("sql-analyst", "Revenue by region?").brief == "Revenue by region?"
+
+
 def test_planner_drops_invalid_cron():
     triggers = [{"type": "schedule", "cron": c} for c in
                 ("0 9 * * 1-5", "*/15 * * * *", "0 9 * *", "61 * * * *", "0 25 * * *", "0 9 5-1 * *", "a b c d e", None)]

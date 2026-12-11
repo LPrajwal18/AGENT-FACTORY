@@ -3,5 +3,6 @@
 from .blueprint import Blueprint, build, plan
 from .roles import ROLES
 from .team import Manager
+from .templates import TEMPLATES, template, templates
 
-__all__ = ["Blueprint", "Manager", "ROLES", "build", "plan"]
+__all__ = ["Blueprint", "Manager", "ROLES", "TEMPLATES", "build", "plan", "template", "templates"]
