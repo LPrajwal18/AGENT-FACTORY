@@ -110,11 +110,27 @@ export function PageHead({ title, desc, children }) {
   )
 }
 
-// Calls a real action endpoint; returns null when it is not live yet so callers fall back to mock behaviour.
+// Calls an action endpoint: JSON on success, null if the route does not exist (mock fallback), { error } otherwise.
+// Server-sent events: handlers maps event name -> fn(data, close). A null url opens nothing.
+export function useSSE(url, handlers) {
+  useEffect(() => {
+    if (!url) return
+    const es = new EventSource(url)
+    const close = () => es.close()
+    Object.entries(handlers).forEach(([ev, fn]) => es.addEventListener(ev, (e) => fn(JSON.parse(e.data), close)))
+    return close
+  }, [url])
+}
+
+export const ACTIVE = ['planning', 'running', 'evaluating', 'improving']
+
 export async function post(url, body = {}) {
   try {
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-    return r.ok ? await r.json().catch(() => ({})) : null
+    if (r.ok) return await r.json().catch(() => ({}))
+    if (r.status === 404 || r.status === 405) return null
+    const e = await r.json().catch(() => ({}))
+    return { error: e.detail || `HTTP ${r.status}` }
   } catch { return null }
 }
 

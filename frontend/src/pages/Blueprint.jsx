@@ -4,17 +4,24 @@ import { useSession, PageHead, Card, Icon, NextBtn, Pill, AgentChip, toast, post
 const TRIGGER_ICON = { chat: 'chat', webhook: 'hook', schedule: 'clock', email: 'mail' }
 
 export default function Blueprint() {
-  const { blueprint: b, budget } = useSession()
-  const [approved, setApproved] = useState(false)
-  const [triggers, setTriggers] = useState(b.triggers)
+  const { blueprint: b, budget, current } = useSession()
+  const [clicked, setApproved] = useState(false)
+  const approved = clicked || (current && current.status !== 'awaiting approval')
+  const [off, setOff] = useState({})
+  const triggers = b.triggers.map((t, i) => ({ ...t, enabled: off[i] === undefined ? t.enabled : !off[i] }))
+  const setTriggers = (next) => setOff(Object.fromEntries(next.map((t, i) => [i, !t.enabled])))
 
   return (
     <>
-      <PageHead title={`Blueprint ${b.version}`} desc="The spec Atlas will build from. Everything here is editable; nothing runs until you approve.">
+      <PageHead title={`Blueprint ${b.version}`} desc="The spec the Manager builds from. Nothing runs until you approve.">
         <button className="btn"><Icon name="file" size={13} />View as YAML</button>
         {approved
           ? <NextBtn to="build" label="Go to build" />
-          : <button className="btn primary" onClick={async () => { setApproved(true); toast(`Blueprint ${b.version} approved${(await post('/api/blueprint/approve')) ? '' : ' (mock)'} · build started`) }}><Icon name="check" size={13} />Approve & build</button>}
+          : <button className="btn primary" onClick={async () => {
+              const r = await post('/api/blueprint/approve')
+              if (r?.error) return toast(r.error)
+              setApproved(true); toast(`Blueprint ${b.version} approved${r ? '' : ' (mock)'} · team is running`)
+            }}><Icon name="check" size={13} />Approve & build</button>}
       </PageHead>
 
       <div className="grid g2">

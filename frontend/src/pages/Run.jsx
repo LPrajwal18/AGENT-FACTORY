@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useSession, useAgent, PageHead, Card, NextBtn, Pill, Stat, Icon, AgentChip, Avatar, toast, post, money, tok, fmtMs } from '../ui.jsx'
+import { useSession, useSSE, useAgent, PageHead, Card, NextBtn, Pill, Stat, Icon, AgentChip, Avatar, toast, post, money, tok, fmtMs } from '../ui.jsx'
 
 const TYPE_COLOR = { llm: 'var(--accent)', tool: 'var(--info)', memory: '#a78bfa', handoff: 'var(--muted)', debate: '#ec4899', critic: '#e11d48', approval: 'var(--warn)', plan: '#8b5cf6', desktop: '#a3a3a3', retry: 'var(--err)', merge: '#14b8a6' }
 
@@ -59,23 +59,48 @@ function SpanDetail({ s }) {
   )
 }
 
+// Streamed model text per agent while a run is live; the stored trace arrives through polling.
+function useDeltas(current) {
+  const [buf, setBuf] = useState({ id: null, text: {} })
+  // hillclimb candidates run under their own run ids, so only the main run streams here
+  const on = current?.status === 'running'
+  useSSE(on ? `/api/runs/${current.id}/events` : null, {
+    delta: (d) => setBuf((b) => {
+      const text = b.id === current.id ? b.text : {}
+      return { id: current.id, text: { ...text, [d.agent_id]: ((text[d.agent_id] || '') + d.text).slice(-4000) } }
+    }),
+    trace: (ev, close) => { if (ev.type === 'run.end' && ev.agent_id === 'manager') close() },
+  })
+  return buf.id === current?.id ? buf.text : {}
+}
+
 export default function Run() {
-  const { trace: t, budget: b } = useSession()
-  const end = useMemo(() => Math.max(...t.spans.map((s) => s.start + s.dur)), [t])
-  const [cursor, setCursor] = useState(end)
+  const { trace: t, budget: b, current } = useSession()
+  const deltas = useDeltas(current)
+  const end = useMemo(() => Math.max(1, ...t.spans.map((s) => s.start + s.dur)), [t])
+  const [pos, setCursor] = useState(null)
+  const cursor = pos ?? end
   const [playing, setPlaying] = useState(false)
-  const [sel, setSel] = useState('s7b')
-  const [approved, setApproved] = useState(null)
+  const [picked, setSel] = useState(null)
+  const sel = picked || (t.spans.find((s) => s.shots || s.ponytail) || t.spans[0])?.id
+  const [answered, setApproved] = useState({})
+  const pending = t.approval && answered[t.approval.id || 'mock'] === undefined
 
   useEffect(() => {
     if (!playing) return
-    const id = setInterval(() => setCursor((c) => (c >= end ? (setPlaying(false), end) : Math.min(end, c + end / 120))), 50)
+    const id = setInterval(() => setCursor((c) => {
+      const next = Math.min(end, (c ?? 0) + end / 120)
+      if (next >= end) setPlaying(false)
+      return next
+    }), 50)
     return () => clearInterval(id)
   }, [playing, end])
 
   const decide = async (ok) => {
-    setApproved(ok)
-    const r = await post(`/api/approvals/${t.approval.id || 's20'}`, { approved: ok })
+    const id = t.approval.id || 'mock'
+    const r = t.approval.id ? await post(`/api/approvals/${id}`, { approved: ok }) : null
+    if (r?.error) return toast(r.error)
+    setApproved((a) => ({ ...a, [id]: ok }))
     toast(`${ok ? 'Approved' : 'Denied'}${r ? '' : ' (mock)'} · ${t.approval.title}`)
   }
   const selected = t.spans.find((s) => s.id === sel)
@@ -83,7 +108,7 @@ export default function Run() {
 
   return (
     <>
-      <PageHead title={`Run ${t.run_id}`} desc={`Started ${t.started}. Parallel branches, a critic step, desktop control and memory recall, all on one timeline. Drag to replay.`}>
+      <PageHead title={`Run ${t.run_id}`} desc={`Started ${t.started}. Every agent, tool call, handoff and critic step on one timeline. Drag to replay.`}>
         <button className="btn" onClick={() => { setCursor(0); setPlaying(true) }}><Icon name="rollback" size={13} />Replay</button>
         <NextBtn to="outputs" label="See outputs" />
       </PageHead>
@@ -91,18 +116,18 @@ export default function Run() {
       <div className="grid" style={{ gridTemplateColumns: 'repeat(6, 1fr)', marginBottom: 14 }}>
         <Stat k="Tokens" v={tok(t.totals.tokens)} d={`slice ${tok(b.brief.slice)}`} />
         <Stat k="Cost" v={money(t.totals.cost)} d="at list price" />
-        <Stat k="Wall time" v={t.totals.wall} d="3 parallel lanes" />
-        <Stat k="LLM calls" v={t.totals.llm_calls} d="41% cache hits" up />
-        <Stat k="Tool calls" v={t.totals.tool_calls} d="1 retry" />
-        <Stat k="Handoffs" v={t.totals.handoffs} d="1 debate · 1 critic" />
+        <Stat k="Wall time" v={t.totals.wall} d={`${t.spans.length} spans`} />
+        <Stat k="LLM calls" v={t.totals.llm_calls} d={`${t.spans.filter((s) => s.type === 'memory').length} memory recalls`} />
+        <Stat k="Tool calls" v={t.totals.tool_calls} d={`${t.spans.filter((s) => s.type === 'retry').length} retries`} />
+        <Stat k="Handoffs" v={t.totals.handoffs} d={`${t.spans.filter((s) => s.type === 'critic' || s.type === 'debate').length} critic/debate steps`} />
       </div>
 
-      {approved === null && (
+      {pending && (
         <section className="card approval" style={{ marginBottom: 14 }}>
           <div className="card-b row" style={{ alignItems: 'flex-start', gap: 14 }}>
             <Icon name="shield" size={20} style={{ color: 'var(--warn)', marginTop: 2 }} />
             <div style={{ flex: 1 }}>
-              <div className="row"><b>Approval needed · L{t.approval.level} external write</b><AgentChip id={t.approval.agent} /><span className="muted small">also emailed to you</span></div>
+              <div className="row"><b>Approval needed · L{t.approval.level ?? 3} external write</b>{t.approval.agent && <AgentChip id={t.approval.agent} />}<span className="muted small">also emailed to you</span></div>
               <div style={{ marginTop: 4 }}><span className="mono">{t.approval.action}</span> · <b>{t.approval.title}</b></div>
               <div className="muted small">{t.approval.repo} · {t.approval.branch} · {t.approval.diff} · {t.approval.checks}</div>
               <div className="t2 small" style={{ marginTop: 4 }}>{t.approval.risk}</div>
@@ -138,8 +163,16 @@ export default function Run() {
         </Card>
 
         <div className="stack">
+          {Object.keys(deltas).length > 0 && <Card title="Live output" sub="streaming" right={<Pill tone="info" dot>live</Pill>} tight>
+            {Object.entries(deltas).map(([agent, text]) => (
+              <div key={agent} className="list-item" style={{ display: 'block' }}>
+                <AgentChip id={agent} />
+                <div className="stream mono t2">{text}</div>
+              </div>
+            ))}
+          </Card>}
           <Card title="Span" sub={selected?.type}>{selected && <SpanDetail s={selected} />}</Card>
-          <Card title="Context per call" sub={`ceiling ${tok(b.per_call_ceiling)} of ${tok(b.model_context)}`} tight>
+          {b.calls.length > 0 && <Card title="Context per call" sub={`ceiling ${tok(b.per_call_ceiling)} of ${tok(b.model_context)}`} tight>
             {b.calls.map((c, i) => (
               <div key={i} className="list-item" style={{ display: 'block' }}>
                 <div className="row small"><AgentChip id={c.agent} /><span className="t2">{c.what}</span><span className="right mono">{tok(c.ctx)}</span></div>
@@ -150,10 +183,10 @@ export default function Run() {
               </div>
             ))}
             <div className="list-item muted xs">Purple = cached prefix. Savings this run: {tok(b.savings.reduce((a, s) => a + s.saved, 0))} tokens.</div>
-          </Card>
-          <Card title="Ponytail bands" sub="coding tasks">
+          </Card>}
+          {bands.length > 0 && <Card title="Ponytail bands" sub="coding tasks">
             {bands.map((s) => <PonytailBand key={s.id} p={s.ponytail} />)}
-          </Card>
+          </Card>}
         </div>
       </div>
     </>

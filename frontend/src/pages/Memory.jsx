@@ -18,11 +18,13 @@ export default function Memory() {
   const notes = m.notes
   const byKey = Object.fromEntries(notes.map((n) => [key(n.path), n]))
   const links = useMemo(() => notes.flatMap((n) => [...n.body.matchAll(LINK)].map((x) => [key(n.path), x[1]])).filter(([, t]) => byKey[t]), [notes])
-  const [sel, setSel] = useState(key(notes[0].path))
+  const [picked, setSel] = useState(null)
+  const sel = byKey[picked] ? picked : key(notes[0].path)
   const note = byKey[sel]
   const backlinks = links.filter(([, t]) => t === sel).map(([s]) => s)
 
-  const folders = [...new Set(notes.map((n) => n.path.split('/')[0]))]
+  const folderOf = (p) => (p.includes('/') ? p.split('/')[0] : '')
+  const folders = [...new Set(notes.map((n) => folderOf(n.path)))]
   const graph = useMemo(() => {
     const nodes = notes.map((n, i) => {
       const a = (i / notes.length) * Math.PI * 2
@@ -54,10 +56,10 @@ export default function Memory() {
           <div style={{ padding: 6 }}>
             {folders.map((f) => (
               <div key={f}>
-                <div className="folder">{f}/</div>
-                {notes.filter((n) => n.path.startsWith(f + '/')).map((n) => (
+                <div className="folder">{f ? `${f}/` : '/'}</div>
+                {notes.filter((n) => folderOf(n.path) === f).map((n) => (
                   <div key={n.path} className={`tree-item small${key(n.path) === sel ? ' sel' : ''}`} onClick={() => setSel(key(n.path))}>
-                    <Icon name="file" size={12} />{n.path.split('/')[1].replace('.md', '')}
+                    <Icon name="file" size={12} />{(f ? n.path.slice(f.length + 1) : n.path).replace('.md', '')}
                   </div>
                 ))}
               </div>

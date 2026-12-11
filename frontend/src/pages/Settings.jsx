@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { PageHead, Card, Icon, Pill, toast } from '../ui.jsx'
+import { PageHead, Card, Icon, Pill, toast, post } from '../ui.jsx'
 
 export default function Settings() {
   const [providers, setProviders] = useState([])
@@ -7,10 +7,12 @@ export default function Settings() {
   const [provider, setProvider] = useState('anthropic')
   const [model, setModel] = useState('')
   const [key, setKey] = useState('')
+  const [folder, setFolder] = useState('')
+  const [error, setError] = useState('')
 
   useEffect(() => {
     Promise.all([fetch('/api/providers').then((r) => r.json()), fetch('/api/settings').then((r) => r.json())]).then(([p, s]) => {
-      setProviders(p); setSaved(s); setProvider(s.provider); setModel(s.model)
+      setProviders(p); setSaved(s); setProvider(s.provider); setModel(s.model); setFolder(s.watch_folder || '')
     })
   }, [])
 
@@ -18,9 +20,12 @@ export default function Settings() {
   const pick = (p) => { setProvider(p.id); setModel(p.models[0]) }
 
   const save = async () => {
-    const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider, model, api_key: key || null }) })
-    if (!r.ok) return toast('Could not save settings')
-    setSaved(await r.json()); setKey(''); toast('Saved to .local/settings.json')
+    const r = await post('/api/settings', { provider, model, api_key: key || null, watch_folder: folder.trim() })
+    if (!r || r.error) {
+      setError(r?.error || 'Could not reach the server')
+      return toast('Could not save settings')
+    }
+    setError(''); setSaved(r); setKey(''); toast('Saved to .local/settings.json')
   }
 
   return (
@@ -58,6 +63,16 @@ export default function Settings() {
               <span className="right">{saved?.has_key ? <Pill tone="ok" dot>key stored {saved.key_hint}</Pill> : <Pill>no key</Pill>}</span>
             </div>
           </Card>
+          <Card title="Watched folder" sub="indexed into memory and kept up to date">
+            <label className="field">Folder on this machine (WSL path, e.g. /home/you/AgentFactory/inbox)
+              <input className="input mono" value={folder} onChange={(e) => { setFolder(e.target.value); setError('') }} placeholder="leave empty to stop watching" />
+            </label>
+            {error && <div className="row small" style={{ marginTop: 8, color: 'var(--err)' }}><Icon name="shield" size={12} />{error}</div>}
+            <div className="row muted xs" style={{ marginTop: 8 }}>
+              Files appear on the <a href="#/data" style={{ color: 'var(--accent-2)' }}>Data</a> screen as queued, then indexed.
+              <span className="right">{saved?.watch_folder ? <Pill tone="ok" dot>watching</Pill> : <Pill>off</Pill>}</span>
+            </div>
+          </Card>
         </div>
 
         <div className="stack">
@@ -72,7 +87,7 @@ export default function Settings() {
               <span className="k">Budget</span><span><a href="#/budget" style={{ color: 'var(--accent-2)' }}>Build pool 500M → governor</a></span>
             </div>
           </Card>
-          <div className="empty-hint small">Mock mode: no model calls are made. The key is only stored for the real build.</div>
+          <div className="empty-hint small">{saved?.has_key ? 'Briefs run on this provider and model.' : 'No key yet: briefs are refused until you save one. Screens show demo data until then.'}</div>
         </div>
       </div>
     </>

@@ -13,6 +13,7 @@ function Slice({ label, used, slice }) {
 export default function Budget() {
   const { budget: b } = useSession()
   const saved = b.savings.reduce((a, s) => a + s.saved, 0)
+  const top = Math.max(...b.burn.actual, ...b.burn.plan) * 1.25 || 1
 
   return (
     <>
@@ -35,12 +36,12 @@ export default function Budget() {
         <Stat k="Used today" v={tok(b.today)} d="build phase: no daily cap" />
         <Stat k="Reserve (after Dec 18)" v={tok(b.reserve)} d="monitors you mark critical" />
         <Stat k="Daily allowance (after Dec 18)" v={tok(b.daily_allowance)} d="500M − reserve over 90 days" />
-        <Stat k="Saved this brief" v={tok(saved)} d="cache, retrieval, compaction, Ponytail" up />
+        <Stat k="Saved by technique" v={tok(saved)} d={b.savings.length ? b.savings.slice(0, 3).map((s) => s.how).join(', ') : 'none recorded yet'} up={saved > 0} />
       </div>
 
       <div className="grid g-main-side" style={{ marginBottom: 14 }}>
         <Card title="Burn rate vs plan" sub="M tokens/day · bars actual, dashed line = even spend of the 500M build pool to Dec 18">
-          <LineChart min={0} max={40} height={200} labels={b.burn.days} fmt={(v) => `${v}M`}
+          <LineChart min={0} max={top} height={200} labels={b.burn.days} fmt={(v) => tok(Math.round(v * 1e6))}
             series={[{ name: 'actual', color: 'var(--accent)', bars: true, data: b.burn.actual }, { name: 'plan', color: 'var(--warn)', dashed: true, data: b.burn.plan }]} />
         </Card>
         <Card title="Alert thresholds" sub="per pool and per slice" tight>
@@ -55,14 +56,16 @@ export default function Budget() {
         <Card title="Per-agent slices" sub="this brief" tight>{b.agents.map((a) => <Slice key={a.agent} label={<AgentChip id={a.agent} />} used={a.used} slice={a.slice} />)}</Card>
         <div className="stack">
           <Card title="Downshift events" tight>
-            {b.downshifts.map((d) => (
-              <div key={d.t} className="list-item small" style={{ display: 'block' }}>
-                <div className="row"><span className="muted xs">{d.t}</span>{d.who === 'factory' ? <span className="tag">factory</span> : <AgentChip id={d.who} />}<span className="right mono xs" style={{ color: 'var(--ok)' }}>−{tok(d.saved)}</span></div>
+            {b.downshifts.length === 0 && <div className="list-item muted small">No thresholds crossed yet.</div>}
+            {b.downshifts.map((d, i) => (
+              <div key={i} className="list-item small" style={{ display: 'block' }}>
+                <div className="row"><span className="muted xs">{d.t}</span>{d.who === 'factory' ? <span className="tag">factory</span> : <AgentChip id={d.who} />}{d.saved > 0 && <span className="right mono xs" style={{ color: 'var(--ok)' }}>−{tok(d.saved)}</span>}</div>
                 <div className="t2">{d.what}</div>
               </div>
             ))}
           </Card>
           <Card title="Savings by technique" tight>
+            {b.savings.length === 0 && <div className="list-item muted small">Nothing saved yet. Caching, compaction and compression savings appear here.</div>}
             {b.savings.map((s) => (
               <div key={s.how} className="list-item small"><div><div>{s.how}</div><div className="muted xs">{s.note}</div></div><span className="right mono">{tok(s.saved)}</span></div>
             ))}

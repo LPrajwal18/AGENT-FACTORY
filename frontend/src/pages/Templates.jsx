@@ -4,7 +4,7 @@ export default function Templates() {
   const { fleet, setBrief } = useSession()
   return (
     <>
-      <PageHead title="Templates" desc="Starting points for common teams. Picking one pre-fills the brief; Atlas still re-plans it for you." />
+      <PageHead title="Templates" desc="Starting points for common teams. Picking one pre-fills the brief; the Manager still re-plans it for you." />
       <div className="grid g4">
         {fleet.templates.map((t) => (
           <Card key={t.name} title={t.name} right={<span className="muted xs">{t.uses} uses</span>}>

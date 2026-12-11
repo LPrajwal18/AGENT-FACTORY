@@ -5,21 +5,22 @@ export default function Brief() {
   const s = useSession()
   const [text, setText] = useState(s.brief.text)
   const start = async () => {
-    s.setBrief(text)
     const r = await post('/api/briefs', { text })
-    toast(r ? `Factory started · ${r.session_id}` : 'Mock: scripted session continues with your title')
-    go('team')
+    if (r?.error) return toast(r.error)
+    s.setBrief(text)
+    toast(r ? `Factory started · ${r.session_id} · Manager is planning` : 'Mock: scripted session continues with your title')
+    go(r ? 'blueprint' : 'team')
   }
 
   return (
     <>
-      <PageHead title="What should the factory build?" desc="Type any brief. Atlas, the manager agent, plans it, hires a team, builds and evaluates it, and asks you before anything risky. You only approve.">
+      <PageHead title="What should the factory build?" desc="Type any brief. The Manager agent plans it, hires a team, builds and evaluates it, and asks you before anything risky. You only approve.">
         <button className="btn primary" onClick={start} disabled={!text.trim()}><Icon name="play" size={12} />Start factory</button>
       </PageHead>
 
       <div className="grid g-main-side">
         <div className="stack">
-          <Card title="Brief" sub="chat · you → Atlas" right={<Pill tone="accent">“{titleFromBrief(text)}”</Pill>}>
+          <Card title="Brief" sub="chat · you → Manager" right={<Pill tone="accent">“{titleFromBrief(text)}”</Pill>}>
             <textarea className="textarea" rows={7} value={text} onChange={(e) => setText(e.target.value)} placeholder="Build me…" autoFocus />
             <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
               <span className="muted small">Attach:</span>
@@ -43,7 +44,7 @@ export default function Brief() {
         </div>
 
         <div className="stack">
-          <Card title="Atlas understood" sub="editable in the blueprint">
+          <Card title="The Manager understood" sub="editable in the blueprint">
             <div className="kv">
               <span className="k">Title</span><span>{titleFromBrief(text)}</span>
               {s.brief.parsed.slice(1).map((p) => (
@@ -57,7 +58,7 @@ export default function Brief() {
             <div className="stack small" style={{ gap: 6 }}>
               <div className="row"><Icon name="check" size={13} style={{ color: 'var(--ok)' }} />Fully autonomous inside the token budget</div>
               <div className="row"><Icon name="mail" size={13} />Approvals and alerts arrive by email</div>
-              <div className="row"><Icon name="rollback" size={13} />Failures: retry → Atlas re-plans → email you</div>
+              <div className="row"><Icon name="rollback" size={13} />Failures: retry → the Manager re-plans → email you</div>
             </div>
           </Card>
           <div className="empty-hint small">

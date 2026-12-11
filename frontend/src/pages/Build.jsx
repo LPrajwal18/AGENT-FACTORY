@@ -1,15 +1,27 @@
 import { useEffect, useState } from 'react'
-import { useSession, PageHead, Card, NextBtn, Pill } from '../ui.jsx'
+import { useSession, useSSE, ACTIVE, PageHead, Card, NextBtn, Pill } from '../ui.jsx'
 
 export default function Build() {
-  const { build } = useSession()
+  const { build: polled, live, current } = useSession()
+  const [buf, setBuf] = useState({ id: null, lines: [] })
+  const streaming = live.build && current && ACTIVE.includes(current.status)
+  // a reconnect replays the log from the start, so lines already held are skipped
+  useSSE(streaming ? `/api/build/events?s=${current.id}` : null, {
+    log: (line) => setBuf((b) => {
+      const lines = b.id === current.id ? b.lines : []
+      return { id: current.id, lines: lines.some((x) => x.t === line.t && x.msg === line.msg) ? lines : [...lines, line] }
+    }),
+  })
+  const streamed = buf.id === current?.id ? buf.lines : []
+  const build = streamed.length > polled.log.length ? { ...polled, log: streamed } : polled
   const [n, setN] = useState(0)
   useEffect(() => {
     if (n >= build.log.length) return
-    const t = setTimeout(() => setN(n + 1), 140)
+    const t = setTimeout(() => setN(n + 1), live.build ? 40 : 140)
     return () => clearTimeout(t)
   }, [n, build.log.length])
-  const done = n >= build.log.length
+  const done = n >= build.log.length && !streaming
+  const failed = build.log.some((l) => l.level === 'err')
 
   return (
     <>
@@ -19,7 +31,10 @@ export default function Build() {
       </PageHead>
 
       <div className="grid g-main-side">
-        <Card title="Build log" sub="b-12" tight right={done ? <Pill tone="ok" dot>ready · 18.4 s</Pill> : <Pill tone="info" dot>building {Math.round((n / build.log.length) * 100)}%</Pill>}>
+        <Card title="Build log" sub={live.build ? current?.id : 'b-12'} tight right={
+          failed ? <Pill tone="err" dot>failed</Pill>
+            : done ? <Pill tone="ok" dot>{live.build ? 'ready' : 'ready · 18.4 s'}</Pill>
+            : <Pill tone="info" dot>{streaming ? `${current.status} · streaming` : `building ${Math.round((n / build.log.length) * 100)}%`}</Pill>}>
           <div className="log">
             {build.log.slice(0, n).map((l, i) => (
               <div key={i} className="ln">
@@ -29,7 +44,7 @@ export default function Build() {
                 <span>{l.msg}</span>
               </div>
             ))}
-            {!done && <div className="ln"><span /><span /><span /><span className="cursor-blink" /></div>}
+            {(!done || streaming) && <div className="ln"><span /><span /><span /><span className="cursor-blink" /></div>}
           </div>
         </Card>
 
@@ -47,11 +62,11 @@ export default function Build() {
               </tbody>
             </table>
           </Card>
-          <Card title="Generated">
+          {!live.build && <Card title="Generated">
             <div className="stack mono" style={{ gap: 4 }}>
               {['agents/*.py · 11 files', 'prompts/p-1/*.md · 11 prompts', 'rules/ponytail/AGENTS.md → forge', 'graph.toon · 11 nodes, 14 edges', 'evals/top-genres@28.yaml'].map((f) => <div key={f} className="t2">{f}</div>)}
             </div>
-          </Card>
+          </Card>}
         </div>
       </div>
     </>

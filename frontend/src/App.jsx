@@ -14,7 +14,7 @@ import Budget from './pages/Budget.jsx'
 import Schedules from './pages/Schedules.jsx'
 import Templates from './pages/Templates.jsx'
 import Settings from './pages/Settings.jsx'
-import { LIVE, adapt } from './live.js'
+import { LIVE, CURRENT, adapt } from './live.js'
 
 const STEPS = [
   { id: 'brief', label: 'Brief', C: Brief },
@@ -67,10 +67,17 @@ export default function App() {
   const [theme, setTheme] = useTheme()
 
   const [live, setLive] = useState({})
+  const [current, setCurrent] = useState(null)
   useEffect(() => {
     fetch('/api/session').then((r) => r.json()).then(setData).catch((e) => setError(String(e)))
-    Object.entries(LIVE).forEach(([k, url]) =>
-      fetch(url).then((r) => (r.ok ? r.json() : Promise.reject())).then((v) => setLive((l) => ({ ...l, [k]: v }))).catch(() => {}))
+    const get = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    const poll = () => {
+      Object.entries(LIVE).forEach(([k, url]) => get(url).then((v) => v && setLive((l) => ({ ...l, [k]: v }))))
+      get(CURRENT).then(setCurrent)
+    }
+    poll()
+    const id = setInterval(poll, 3000)
+    return () => clearInterval(id)
   }, [])
 
   if (error) return <div className="content">Could not load the session: {error}</div>
@@ -79,12 +86,17 @@ export default function App() {
   const setBrief = (t) => { localStorage.setItem('af-brief', t); setBriefState(t) }
   const briefText = brief || data.brief.text
   const liveAdapted = Object.fromEntries(Object.entries(live).map(([k, v]) => [k, adapt(k, v, data[k])]))
-  const session = { ...data, ...liveAdapted, live, title: brief ? titleFromBrief(brief) : data.title, brief: { ...data.brief, text: briefText }, setBrief }
+  const liveBrief = current?.brief
+  const session = {
+    ...data, ...liveAdapted, live, current, id: current?.id || data.id,
+    title: titleFromBrief(liveBrief || brief || '') === 'Untitled brief' ? data.title : titleFromBrief(liveBrief || brief),
+    brief: { ...data.brief, text: liveBrief || briefText }, setBrief,
+  }
 
   const page = ALL.find((p) => p.id === route) || STEPS[0]
   const stepIdx = STEPS.findIndex((s) => s.id === page.id)
   const Page = page.C
-  const b = data.budget
+  const b = session.budget
   const pool = b.phases.find((p) => p.active)
 
   return (
@@ -132,8 +144,9 @@ export default function App() {
               <span>Sessions</span><span>/</span><b>{session.title}</b><span>/</span><span>{page.label}</span>
             </div>
             <div className="spacer" />
-            <span className="pill accent"><span className="dot" />{data.team.agents.filter((a) => a.status !== 'fired').length} agents · claude-sonnet-4-5</span>
-            <span className="pill">started {session.started}</span>
+            {current && <span className={`pill ${current.status === 'failed' ? 'err' : current.status === 'done' ? 'ok' : 'info'}`} title={current.error || ''}><span className="dot" />{current.status}</span>}
+            <span className="pill accent"><span className="dot" />{session.team.agents.filter((a) => a.status !== 'fired').length} agents</span>
+            {!current && <span className="pill">started {session.started}</span>}
             <button className="btn ghost sm" title="Command menu"><Icon name="search" size={13} /><span className="kbd">Ctrl K</span></button>
             <button className="btn ghost sm" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title="Toggle theme">
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} />
@@ -141,6 +154,18 @@ export default function App() {
           </header>
           <div className="content fade-in" key={page.id}>
             {stepIdx !== -1 && <BudgetLine />}
+            {stepIdx !== -1 && current && current.status !== 'done' && (
+              <div className={`budget-line ${current.status === 'failed' ? 'status-err' : ''}`}>
+                <span className={`pill ${current.status === 'failed' ? 'err' : 'info'}`}><span className="dot" />{current.status}</span>
+                <span className="t2">{current.status === 'failed' ? current.error
+                  : current.status === 'awaiting approval' ? 'The Manager drafted a blueprint. Review and approve it to start the team.'
+                  : current.status === 'planning' ? 'The Manager is planning the team…'
+                  : current.status === 'evaluating' ? 'The run finished. Generating eval cases and scoring the result…'
+                  : current.status === 'improving' ? 'Hill-climbing: the Manager tries improved team versions against the evals and promotes the best.'
+                  : 'The team is working. Screens update every few seconds.'}</span>
+                {current.status === 'awaiting approval' && page.id !== 'blueprint' && <a href="#/blueprint" className="right" style={{ color: 'var(--accent-2)' }}>Review blueprint →</a>}
+              </div>
+            )}
             <Page />
           </div>
         </main>

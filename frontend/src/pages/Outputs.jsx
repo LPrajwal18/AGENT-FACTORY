@@ -30,7 +30,10 @@ export default function Outputs() {
       </PageHead>
 
       <div className="grid g-main-side">
-        <Card title={report.title} sub="Dex · from Chinook, read-only" right={<button className="btn sm"><Icon name="file" size={12} />report.pdf</button>}>
+        {!report && <Card title={outputs[0]?.title || 'Deliverable'} sub={outputs[0]?.by}>
+          <div className="note-body" style={{ maxHeight: 640, overflowY: 'auto' }}>{outputs[0]?.text || outputs[0]?.detail}</div>
+        </Card>}
+        {report && <Card title={report.title} sub="Dex · from Chinook, read-only" right={<button className="btn sm"><Icon name="file" size={12} />report.pdf</button>}>
           <div className="grid g2">
             <div><div className="muted xs" style={{ marginBottom: 8 }}>Revenue by genre (USD)</div><Bars rows={report.preview.genres} color="var(--accent)" /></div>
             <div><div className="muted xs" style={{ marginBottom: 8 }}>Revenue by country (USD)</div><Bars rows={report.preview.countries} color="#14b8a6" /></div>
@@ -39,15 +42,15 @@ export default function Outputs() {
           <table className="tbl">
             <tbody>{report.preview.prices.map(([s, p, src]) => <tr key={s}><td>{s}</td><td className="mono">{p}</td><td className="muted small">{src}</td></tr>)}</tbody>
           </table>
-        </Card>
+        </Card>}
 
         <Card title="All outputs" sub={`${outputs.length} items`} tight>
           {outputs.map((o) => (
-            <div key={o.title} className="list-item">
-              <Icon name={KIND[o.kind][0]} size={15} style={{ marginTop: 2, color: 'var(--muted)' }} />
+            <div key={o.title + o.file} className="list-item">
+              <Icon name={(KIND[o.kind] || KIND.file)[0]} size={15} style={{ marginTop: 2, color: 'var(--muted)' }} />
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div className="row"><b className="small">{o.title}</b></div>
-                <div className="muted xs">{KIND[o.kind][1]} · {o.detail}</div>
+                <div className="muted xs">{(KIND[o.kind] || KIND.file)[1]} · {o.detail}</div>
                 <div className="row xs" style={{ marginTop: 3 }}><AgentChip id={o.by} /><span className="mono muted">{o.file}</span></div>
               </div>
               <Pill tone={tone(o.status)}>{o.status}</Pill>

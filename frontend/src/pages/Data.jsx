@@ -1,10 +1,16 @@
+import { useEffect, useState } from 'react'
 import { useSession, PageHead, Card, Pill, Icon, Stat } from '../ui.jsx'
 
 const SICON = { sql: 'data', github: 'github', web: 'globe', folder: 'folder', google: 'mail', slack: 'slack' }
 
 export default function Data() {
-  const { data: d } = useSession()
+  const { data: d, live } = useSession()
   const l = d.lancedb
+  const [folder, setFolder] = useState('~/AgentFactory/inbox')
+  useEffect(() => {
+    if (live.data) fetch('/api/settings').then((r) => r.json()).then((s) => setFolder(s.watch_folder || '')).catch(() => {})
+  }, [!!live.data])
+  const queued = d.watched.filter((f) => f.state !== 'indexed').length
 
   return (
     <>
@@ -15,7 +21,7 @@ export default function Data() {
       <div className="grid g4" style={{ marginBottom: 14 }}>
         <Stat k="Factory store" v={d.store.engine} d={`${d.store.path} · ${d.store.size}`} />
         <Stat k="Vector rows (LanceDB)" v={l.tables.reduce((a, t) => a + t.rows, 0).toLocaleString()} d={`${l.size} · p95 ${l.p95_ms} ms`} />
-        <Stat k="Watched folder" v={`${d.watched.length} new`} d="~/AgentFactory/inbox · auto-index" />
+        <Stat k="Watched folder" v={`${d.watched.length} files`} d={folder ? `${queued} queued · ${folder}` : 'off · set it in Settings'} />
         <Stat k="Trace retention" v={`${d.retention.traces_days} days`} d={`${d.retention.traces_count.toLocaleString()} traces · memories kept`} />
       </div>
 
@@ -45,12 +51,13 @@ export default function Data() {
       </div>
 
       <div className="grid g3">
-        <Card title="Watched folder" sub="~/AgentFactory/inbox" tight>
+        <Card title="Watched folder" sub={folder || 'off'} tight>
+          {d.watched.length === 0 && <div className="list-item muted small">{folder ? 'No indexable files in this folder yet.' : <>No folder watched. Set one in <a href="#/settings" style={{ color: 'var(--accent-2)' }}>Settings</a>.</>}</div>}
           {d.watched.map((f) => (
             <div key={f.name} className="list-item small">
               <Icon name="file" size={13} />
-              <div style={{ flex: 1, minWidth: 0 }}><div>{f.name}</div><div className="muted xs">{f.kind} · {f.size} · {f.chunks} chunks</div></div>
-              <Pill tone={f.state.startsWith('indexing') ? 'info' : 'ok'}>{f.state}</Pill>
+              <div style={{ flex: 1, minWidth: 0 }}><div>{f.name}</div><div className="muted xs">{f.kind} · {f.size}{f.chunks !== '—' ? ` · ${f.chunks} chunks` : ''}</div></div>
+              <Pill tone={f.state === 'indexed' || f.state === 'ok' ? 'ok' : 'info'} dot={f.state !== 'indexed'}>{f.state}</Pill>
             </div>
           ))}
         </Card>
