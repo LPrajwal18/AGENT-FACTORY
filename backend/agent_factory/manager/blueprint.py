@@ -1,0 +1,99 @@
+"""Brief → blueprint: roles, tasks, tools, permissions, memory, triggers, success criteria, budget."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from agent_factory.interfaces import AgentSpec, ChatResult, Message, Provider
+
+from .roles import PONYTAIL, ROLES, roles_for
+
+DEFAULT_BUDGET = 5_000_000  # per-brief cap from the budget decisions
+TRIGGERS = {"chat", "schedule", "webhook", "email"}
+
+PLAN_PROMPT = """You are the Manager of an AI agent company. Turn the owner's brief into a team blueprint.
+Available roles: {roles}.
+Reply with JSON only:
+{{"team": [{{"role": "<role>", "name": "<short name>", "task": "<what this agent must deliver>", "after": ["<name>"]}}],
+ "triggers": [{{"type": "chat|schedule|webhook|email", "cron": "<5-field cron, schedule only>"}}],
+ "success_criteria": ["<checkable criterion>"],
+ "memory": {{"long_term": true, "shared": true}},
+ "budget": <estimated total tokens, at most {cap}>}}
+Hire as few agents as the job needs; each hire costs budget. Do not hire a critic, one is added automatically."""
+
+
+@dataclass
+class Blueprint:
+    brief: str
+    agents: list[AgentSpec]
+    tasks: dict[str, str]  # agent id -> its sub-task
+    edges: list[list[str]] = field(default_factory=list)  # [from_id, to_id]: to waits for from's output
+    triggers: list[dict[str, Any]] = field(default_factory=lambda: [{"type": "chat"}])
+    success_criteria: list[str] = field(default_factory=list)
+    permissions: dict[str, int] = field(default_factory=dict)  # agent id -> max tool level
+    memory: dict[str, bool] = field(default_factory=lambda: {"long_term": True, "shared": True})
+    budget: int = DEFAULT_BUDGET
+    version: int = 1
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Blueprint:
+        return cls(**{**d, "agents": [AgentSpec(**a) for a in d["agents"]]})
+
+
+def parse_json(text: str) -> Any:
+    """First JSON object/array in an LLM reply (tolerates ``` fences and prose); None if absent."""
+    m = re.search(r"[\[{].*[\]}]", text, re.S)
+    try:
+        return json.loads(m.group(0)) if m else None
+    except json.JSONDecodeError:
+        return None
+
+
+def hire_spec(role: str, name: str, idx: int, prompt_extra: str = "", token_slice: int = 0) -> AgentSpec:
+    prompt, tools, _ = ROLES[role]
+    return AgentSpec(id=f"{role}-{idx}", name=name or role.title(), role=role,
+                     system_prompt=prompt + (f"\n{prompt_extra}" if prompt_extra else ""), tools=list(tools),
+                     rules=[PONYTAIL] if role == "coding" else [], token_slice=token_slice)
+
+
+def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
+    """Validate a planner reply into a Blueprint; unknown roles are dropped, empty plans fall back to keywords."""
+    raw = raw if isinstance(raw, dict) else {}
+    team = [t for t in raw.get("team") or [] if isinstance(t, dict) and t.get("role") in ROLES
+            and t["role"] not in ("critic", "manager")]
+    if not team:
+        team = [{"role": r, "task": brief} for r in roles_for(brief)]
+    budget = raw.get("budget")
+    budget = min(budget, cap) if isinstance(budget, int) and budget > 0 else cap
+    agents, tasks, by_name = [], {}, {}
+    for i, t in enumerate(team):
+        spec = hire_spec(t["role"], str(t.get("name") or ""), i)
+        agents.append(spec)
+        tasks[spec.id] = str(t.get("task") or brief)
+        by_name[spec.name.lower()] = spec.id
+    edges = [[by_name[str(a).lower()], s.id] for t, s in zip(team, agents)
+             for a in t.get("after") or [] if str(a).lower() in by_name and by_name[str(a).lower()] != s.id]
+    critic = hire_spec("critic", "Critic", len(agents))
+    agents.append(critic)
+    share = budget // (len(agents) + 1)  # +1 keeps a slice for the Manager's own planning/merge calls
+    for a in agents:
+        a.token_slice = share
+    triggers = [t for t in raw.get("triggers") or [] if isinstance(t, dict) and t.get("type") in TRIGGERS]
+    criteria = [str(c) for c in raw.get("success_criteria") or [] if c] or [f"The result fully delivers: {brief}"]
+    return Blueprint(brief=brief, agents=agents, tasks=tasks, edges=edges, triggers=triggers or [{"type": "chat"}],
+                     success_criteria=criteria, permissions={a.id: ROLES[a.role][2] for a in agents},
+                     memory={**{"long_term": True, "shared": True}, **(raw.get("memory") or {})}, budget=budget)
+
+
+async def plan(brief: str, provider: Provider, model: str, *, cap: int = DEFAULT_BUDGET,
+               feedback: str = "") -> tuple[Blueprint, ChatResult]:
+    sys = PLAN_PROMPT.format(roles=", ".join(r for r in ROLES if r not in ("critic", "manager")), cap=cap)
+    user = brief + (f"\n\nThe previous plan failed: {feedback}\nRe-plan around the failure." if feedback else "")
+    res = await provider.chat([Message("system", sys), Message("user", user)], model=model, max_tokens=1500)
+    return build(brief, parse_json(res.text), cap), res

@@ -1,0 +1,148 @@
+import asyncio
+import json
+
+import pytest
+
+from agent_factory.interfaces import BudgetDecision, ChatResult, TraceEvent, Usage
+from agent_factory.manager import Manager, Team, agent, build
+
+PLAN = {"team": [{"role": "research", "name": "Scout", "task": "find sources"},
+                 {"role": "coding", "name": "Builder", "task": "build page", "after": ["Scout"]},
+                 {"role": "designer", "name": "Ui", "task": "style it"},
+                 {"role": "nope", "name": "x"}],
+        "success_criteria": ["has links"], "budget": 900_000, "triggers": [{"type": "schedule", "cron": "0 9 * * *"}]}
+
+
+class FakeProvider:
+    id = "fake"
+
+    def __init__(self, plan=PLAN):
+        self.plan, self.calls = plan, []
+
+    async def chat(self, messages, *, model, tools=None, max_tokens=4096, on_text=None):
+        sys = messages[0].content
+        self.calls.append(sys[:20])
+        text = json.dumps(self.plan) if "Manager of an AI agent company" in sys else f"merged:{messages[-1].content[:30]}"
+        return ChatResult(text, usage=Usage(100, 50))
+
+    async def embed(self, texts, *, model=None):
+        return [[0.0] for _ in texts]
+
+
+class FakeAgent:
+    log: list = []
+
+    def __init__(self, spec, fail=0, critic_replies=None):
+        self.spec, self.fail, self.critic_replies = spec, fail, critic_replies or []
+
+    async def run(self, task, ctx):
+        FakeAgent.log.append((self.spec.id, task))
+        await asyncio.sleep(0)
+        if self.fail:
+            self.fail -= 1
+            yield TraceEvent(ctx.run_id, "run.end", self.spec.id, 0, data={"error": "boom"})
+            return
+        out = self.critic_replies.pop(0) if self.critic_replies else f"{self.spec.role} done"
+        yield TraceEvent(ctx.run_id, "run.end", self.spec.id, 0, data={"output": out})
+
+
+class FakeBudget:
+    def __init__(self, downshift=False):
+        self.opened, self.recorded, self.downshift = None, [], downshift
+
+    def open_brief(self, run_id, *, tokens=0, slices=None):
+        self.opened = (tokens, slices)
+
+    def check(self, *, run_id, agent_id, est_tokens):
+        return BudgetDecision(True, 32_000, downshift=self.downshift)
+
+    def record(self, event):
+        self.recorded.append(event)
+
+    def snapshot(self):
+        return {}
+
+
+async def collect(gen):
+    return [e async for e in gen]
+
+
+def test_build_validates_and_adds_critic():
+    bp = build("make a site", PLAN)
+    assert [a.role for a in bp.agents] == ["research", "coding", "designer", "critic"]
+    assert bp.agents[1].rules == ["rules/ponytail/AGENTS.md"] and bp.agents[0].rules == []
+    assert bp.edges == [["research-0", "coding-1"]] and bp.budget == 900_000
+    assert sum(a.token_slice for a in bp.agents) < bp.budget
+    fallback = build("build a sql dashboard app", "garbage")
+    assert {"coding", "data", "qa", "critic"} <= {a.role for a in fallback.agents}
+
+
+def test_run_parallel_merge_critic_debate(tmp_path):
+    critic_replies = ['{"approve": false, "issues": ["no links"]}', '{"approve": true, "issues": []}']
+    hire = lambda s: FakeAgent(s, critic_replies=critic_replies if s.role == "critic" else None)
+    budget = FakeBudget()
+    m = Manager(FakeProvider(), "m", hire, budget=budget, workspace=str(tmp_path))
+    evs = asyncio.run(collect(m.run("make a site")))
+    types = [e.type for e in evs]
+    assert types[0] == "run.start" and types[-1] == "run.end" and evs[-1].data["output"].startswith("merged:")
+    assert budget.opened[0] == 900_000 and "coding-1" in budget.opened[1]
+    waves = [e.data["agents"] for e in evs if e.type == "parallel.start"]
+    assert waves == [["research-0", "designer-2"], ["coding-1"]]
+    builder_task = next(t for i, t in FakeAgent.log if i == "coding-1")
+    assert "research done" in builder_task
+    assert "debate" in types and [e.data["approve"] for e in evs if e.type == "critic"] == [False, True]
+    assert all(e.agent_id == "manager" for e in budget.recorded)
+
+
+def test_downshift_cuts_parallel_and_critic(tmp_path):
+    plan = {"team": [{"role": r, "task": "t"} for r in ("research", "designer", "product")]}
+    hire = lambda s: FakeAgent(s, critic_replies=['{"approve": false, "issues": ["x"]}'] * 2 if s.role == "critic" else None)
+    m = Manager(FakeProvider(plan), "m", hire, budget=FakeBudget(downshift=True), workspace=str(tmp_path))
+    evs = asyncio.run(collect(m.run("x")))
+    assert max(len(e.data["agents"]) for e in evs if e.type == "parallel.start") == 2
+    assert len([e for e in evs if e.type == "critic"]) == 1
+
+
+def test_retry_then_replan_then_email(tmp_path):
+    sent = []
+
+    async def notify(subject, body):
+        sent.append(subject)
+
+    m = Manager(FakeProvider({"team": [{"role": "research", "task": "t"}]}), "m",
+                lambda s: FakeAgent(s, fail=1 if s.role != "critic" else 0), workspace=str(tmp_path), notify=notify)
+    evs = asyncio.run(collect(m.run("x")))
+    assert "retry" in [e.type for e in evs] and not evs[-1].data.get("error") and not sent
+
+    m.hire_fn = lambda s: FakeAgent(s, fail=9)
+    evs = asyncio.run(collect(m.run("x")))
+    assert [e.name for e in evs if e.name == "replan"] and evs[-1].data["error"] and len(sent) == 1
+
+
+def test_fire_and_restaff_by_score(tmp_path):
+    async def scorer(task, out, criteria):
+        return 0.2 if not hasattr(scorer, "seen") and not setattr(scorer, "seen", 1) else 0.9
+
+    m = Manager(FakeProvider({"team": [{"role": "research", "task": "t"}]}), "m", FakeAgent, scorer=scorer,
+                workspace=str(tmp_path))
+    evs = asyncio.run(collect(m.run("x")))
+    names = [(e.name, e.agent_id) for e in evs if e.type == "plan" and e.name]
+    assert ("fire", "research-0") in names and ("hire", "research-0r") in names
+
+
+def test_hire_refused_when_budget_runs_out(tmp_path):
+    m = Manager(FakeProvider({"team": [{"role": "research", "task": "t"}], "budget": 100}), "m", FakeAgent,
+                workspace=str(tmp_path))
+    evs = asyncio.run(collect(m.run("x")))
+    assert any(e.name == "hire.refused" for e in evs) and evs[-1].data["error"]
+
+
+def test_sdk_team(tmp_path):
+    with pytest.raises(ValueError):
+        agent("wizard")
+    team = Team("digest", [agent("research", "Scout", prompt="custom", tools=[]),
+                           agent("coding", "Builder", after=["Scout"])], criteria=["links work"])
+    bp = team.blueprint()
+    assert bp.agents[0].system_prompt == "custom" and bp.agents[0].tools == [] and bp.edges == [["research-0", "coding-1"]]
+    evs = asyncio.run(collect(team.run(Manager(FakeProvider(), "m", FakeAgent, workspace=str(tmp_path)))))
+    assert evs[-1].type == "run.end" and evs[-1].data["output"]
