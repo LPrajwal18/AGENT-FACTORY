@@ -92,3 +92,15 @@ def test_hillclimb_promotes_and_stops(tmp_path):
     capped = asyncio.run(hillclimb("c", {"n": 0}, run, cases, brief_budget=2000, history=hist, mutate=mutate,
                                    baseline=Report(0.25, [])))
     assert capped.stop == "budget" and capped.spent == 220 and capped.rounds == 2
+
+
+def test_judge_reads_a_reply_cut_off_after_the_score():
+    from agent_factory.evals.checks import judge
+
+    class Cut:
+        async def chat(self, messages, *, model, max_tokens=4096, **kw):
+            assert max_tokens >= 600
+            return ChatResult('{"score": 8, "reason": "Table has three rows, cells conc', usage=Usage(10, 200))
+
+    s, reason, _ = asyncio.run(judge("table is small", "out", Cut(), "m"))
+    assert s == 0.8 and reason.startswith('{"score"')

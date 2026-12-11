@@ -155,9 +155,11 @@ async def judge(description: str, output: str, provider: Provider, model: str) -
     res = await provider.chat([Message("system", "Grade the output against the criterion. Reply with JSON only: "
                                        '{"score": <0-10>, "reason": "<one line>"}'),
                                Message("user", f"Criterion: {description}\n\nOutput:\n{output[-20000:]}")],
-                              model=model, max_tokens=200)
+                              model=model, max_tokens=600)  # headroom: some models spend output on reasoning
     v = parse_json(res.text)
     score = v.get("score") if isinstance(v, dict) else None
+    if not isinstance(score, (int, float)) and (m := re.search(r'"score"\s*:\s*"?(\d+(?:\.\d+)?)', res.text)):
+        score, v = float(m.group(1)), {"reason": res.text}  # reply cut off after the score
     if not isinstance(score, (int, float)):
         return 0.0, "unparseable judge reply", res.usage
     return max(0.0, min(1.0, score / 10)), str(v.get("reason", "")), res.usage
