@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useSession, PageHead, Card, Icon, NextBtn, Pill, AgentChip, toast, tok } from '../ui.jsx'
+import { useSession, PageHead, Card, Icon, NextBtn, Pill, AgentChip, toast, post, tok } from '../ui.jsx'
 
 const TRIGGER_ICON = { chat: 'chat', webhook: 'hook', schedule: 'clock', email: 'mail' }
 
@@ -14,7 +14,7 @@ export default function Blueprint() {
         <button className="btn"><Icon name="file" size={13} />View as YAML</button>
         {approved
           ? <NextBtn to="build" label="Go to build" />
-          : <button className="btn primary" onClick={() => { setApproved(true); toast('Blueprint bp-3 approved · build started') }}><Icon name="check" size={13} />Approve & build</button>}
+          : <button className="btn primary" onClick={async () => { setApproved(true); toast(`Blueprint ${b.version} approved${(await post('/api/blueprint/approve')) ? '' : ' (mock)'} · build started`) }}><Icon name="check" size={13} />Approve & build</button>}
       </PageHead>
 
       <div className="grid g2">

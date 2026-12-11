@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useSession, PageHead, Card, Pill, Icon, Stat, toast, money } from '../ui.jsx'
+import { useSession, PageHead, Card, Pill, Icon, Stat, toast, post, money } from '../ui.jsx'
 
 const HEALTH = { healthy: 'ok', degraded: 'warn', paused: '' }
 
@@ -49,7 +49,7 @@ export default function Fleet() {
               <div style={{ flex: 1 }}><div className="small">{v.note}</div><div className="muted xs">{v.when} · score {v.score.toFixed(2)}</div></div>
               {v.v === current
                 ? <Pill tone="accent">live{v.current ? ' · auto-promoted' : ''}</Pill>
-                : <button className="btn sm" onClick={() => { setCurrent(v.v); toast(`Rolled back to ${v.v}`) }}><Icon name="rollback" size={11} />Roll back</button>}
+                : <button className="btn sm" onClick={async () => { setCurrent(v.v); toast(`Rolled back to ${v.v}${(await post('/api/fleet/storefront-growth-team/rollback', { version: v.v })) ? '' : ' (mock)'}`) }}><Icon name="rollback" size={11} />Roll back</button>}
             </div>
           ))}
         </Card>

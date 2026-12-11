@@ -1,10 +1,15 @@
 import { useState } from 'react'
-import { useSession, PageHead, Card, Icon, Pill, go, titleFromBrief } from '../ui.jsx'
+import { useSession, PageHead, Card, Icon, Pill, go, post, toast, titleFromBrief } from '../ui.jsx'
 
 export default function Brief() {
   const s = useSession()
   const [text, setText] = useState(s.brief.text)
-  const start = () => { s.setBrief(text); go('team') }
+  const start = async () => {
+    s.setBrief(text)
+    const r = await post('/api/briefs', { text })
+    toast(r ? `Factory started · ${r.session_id}` : 'Mock: scripted session continues with your title')
+    go('team')
+  }
 
   return (
     <>

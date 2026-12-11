@@ -110,6 +110,14 @@ export function PageHead({ title, desc, children }) {
   )
 }
 
+// Calls a real action endpoint; returns null when it is not live yet so callers fall back to mock behaviour.
+export async function post(url, body = {}) {
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    return r.ok ? await r.json().catch(() => ({})) : null
+  } catch { return null }
+}
+
 export function go(route) {
   window.location.hash = `#/${route}`
 }

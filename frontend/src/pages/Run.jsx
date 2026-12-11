@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useSession, useAgent, PageHead, Card, NextBtn, Pill, Stat, Icon, AgentChip, Avatar, toast, money, tok, fmtMs } from '../ui.jsx'
+import { useSession, useAgent, PageHead, Card, NextBtn, Pill, Stat, Icon, AgentChip, Avatar, toast, post, money, tok, fmtMs } from '../ui.jsx'
 
 const TYPE_COLOR = { llm: 'var(--accent)', tool: 'var(--info)', memory: '#a78bfa', handoff: 'var(--muted)', debate: '#ec4899', critic: '#e11d48', approval: 'var(--warn)', plan: '#8b5cf6', desktop: '#a3a3a3', retry: 'var(--err)', merge: '#14b8a6' }
 
@@ -73,6 +73,11 @@ export default function Run() {
     return () => clearInterval(id)
   }, [playing, end])
 
+  const decide = async (ok) => {
+    setApproved(ok)
+    const r = await post(`/api/approvals/${t.approval.id || 's20'}`, { approved: ok })
+    toast(`${ok ? 'Approved' : 'Denied'}${r ? '' : ' (mock)'} · ${t.approval.title}`)
+  }
   const selected = t.spans.find((s) => s.id === sel)
   const bands = t.spans.filter((s) => s.ponytail)
 
@@ -103,8 +108,8 @@ export default function Run() {
               <div className="t2 small" style={{ marginTop: 4 }}>{t.approval.risk}</div>
             </div>
             <div className="row">
-              <button className="btn danger" onClick={() => { setApproved(false); toast('Denied · Forge will not open the PR') }}>Deny</button>
-              <button className="btn primary" onClick={() => { setApproved(true); toast('Approved · PR #211 opened') }}><Icon name="check" size={13} />Approve</button>
+              <button className="btn danger" onClick={() => decide(false)}>Deny</button>
+              <button className="btn primary" onClick={() => decide(true)}><Icon name="check" size={13} />Approve</button>
             </div>
           </div>
         </section>

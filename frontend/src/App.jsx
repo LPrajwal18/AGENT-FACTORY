@@ -14,6 +14,7 @@ import Budget from './pages/Budget.jsx'
 import Schedules from './pages/Schedules.jsx'
 import Templates from './pages/Templates.jsx'
 import Settings from './pages/Settings.jsx'
+import { LIVE, adapt } from './live.js'
 
 const STEPS = [
   { id: 'brief', label: 'Brief', C: Brief },
@@ -34,6 +35,8 @@ const WORKSPACE = [
   { id: 'settings', label: 'Settings', icon: 'settings', C: Settings },
 ]
 const ALL = [...STEPS, ...WORKSPACE]
+
+const SCREEN_KEY = { team: 'team', blueprint: 'blueprint', build: 'build', evaluate: 'evals', run: 'trace', outputs: 'outputs', deploy: 'fleet', budget: 'budget', memory: 'memory', data: 'data', schedules: 'schedules', templates: 'fleet' }
 
 function useRoute() {
   const read = () => (window.location.hash.replace(/^#\/?/, '').split('?')[0] || 'brief')
@@ -63,8 +66,11 @@ export default function App() {
   const route = useRoute()
   const [theme, setTheme] = useTheme()
 
+  const [live, setLive] = useState({})
   useEffect(() => {
     fetch('/api/session').then((r) => r.json()).then(setData).catch((e) => setError(String(e)))
+    Object.entries(LIVE).forEach(([k, url]) =>
+      fetch(url).then((r) => (r.ok ? r.json() : Promise.reject())).then((v) => setLive((l) => ({ ...l, [k]: v }))).catch(() => {}))
   }, [])
 
   if (error) return <div className="content">Could not load the session: {error}</div>
@@ -72,7 +78,8 @@ export default function App() {
 
   const setBrief = (t) => { localStorage.setItem('af-brief', t); setBriefState(t) }
   const briefText = brief || data.brief.text
-  const session = { ...data, title: brief ? titleFromBrief(brief) : data.title, brief: { ...data.brief, text: briefText }, setBrief }
+  const liveAdapted = Object.fromEntries(Object.entries(live).map(([k, v]) => [k, adapt(k, v, data[k])]))
+  const session = { ...data, ...liveAdapted, live, title: brief ? titleFromBrief(brief) : data.title, brief: { ...data.brief, text: briefText }, setBrief }
 
   const page = ALL.find((p) => p.id === route) || STEPS[0]
   const stepIdx = STEPS.findIndex((s) => s.id === page.id)
@@ -96,6 +103,7 @@ export default function App() {
               <a key={s.id} href={`#/${s.id}`} className={`nav${page.id === s.id ? ' active' : ''}`}>
                 <span className={`step ${state}`}>{state === 'done' ? <Icon name="check" size={10} stroke={3} /> : i + 1}</span>
                 {s.label}
+                {live[SCREEN_KEY[s.id]] && <span className="live-dot" title="live data" />}
               </a>
             )
           })}
@@ -105,6 +113,7 @@ export default function App() {
             <a key={w.id} href={`#/${w.id}`} className={`nav${page.id === w.id ? ' active' : ''}`}>
               <span className="ico"><Icon name={w.icon} /></span>
               {w.label}
+              {live[SCREEN_KEY[w.id]] && <span className="live-dot" title="live data" />}
               {w.count && <span className="count">{w.count}</span>}
             </a>
           ))}
@@ -113,7 +122,7 @@ export default function App() {
             <div className="row"><span>{pool.name}</span><span className="right mono">{tok(pool.used)} / {tok(pool.pool)}</span></div>
             <div className="bar"><i style={{ width: `${(pool.used / pool.pool) * 100}%` }} /></div>
             <div className="row"><span>Total</span><span className="right mono">{tok(b.used)} / {tok(b.cap)}</span></div>
-            <div className="row"><span className="pill ok"><span className="dot" />mock mode</span><span className="right">v0.1</span></div>
+            <div className="row"><span className={`pill ${Object.keys(live).length ? 'ok' : ''}`}><span className="dot" />{Object.keys(live).length ? `live ${Object.keys(live).length}/${Object.keys(LIVE).length}` : 'mock data'}</span><span className="right">v0.1</span></div>
           </div>
         </aside>
 

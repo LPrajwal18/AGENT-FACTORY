@@ -85,6 +85,7 @@ code, .mono { font-family: var(--mono); font-size: 12px; }
 .nav .step.done { background: var(--accent); border-color: var(--accent); color: white; }
 .nav .step.current { border-color: var(--accent); color: var(--accent-2); }
 .nav .ico { width: 18px; display: grid; place-items: center; color: var(--muted); flex: none; }
+.live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-left: 4px; box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
 .nav .count { margin-left: auto; font-size: 11px; color: var(--muted); }
 .side-foot { margin-top: auto; padding: 10px 8px 2px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; display: grid; gap: 6px; }
 
