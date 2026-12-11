@@ -83,7 +83,7 @@ def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
     for i, t in enumerate(team):
         spec = hire_spec(t["role"], str(t.get("name") or ""), i)
         agents.append(spec)
-        tasks[spec.id] = str(t.get("task") or brief)
+        tasks[spec.id] = _text(t.get("task")) or brief
         by_name.setdefault(spec.name.lower(), spec.id)  # duplicate names: "after" points at the first one
     for spec in agents:  # "after" may name a role instead of a teammate
         by_name.setdefault(spec.role, spec.id)
@@ -94,10 +94,11 @@ def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
     share = budget // (len(agents) + 1)  # +1 keeps a slice for the Manager's own planning/merge calls
     for a in agents:
         a.token_slice = share
-    triggers = [t for t in _list(raw.get("triggers")) if isinstance(t, dict) and t.get("type") in TRIGGERS
-                and (t["type"] != "schedule" or valid_cron(t.get("cron")))]
-    criteria = [str(c) for c in _list(raw.get("success_criteria")) if c] or [f"The result fully delivers: {brief}"]
+    triggers = [{**t, "type": k} for t in _list(raw.get("triggers")) if isinstance(t, dict)
+                and (k := str(t.get("type", "")).lower()) in TRIGGERS and (k != "schedule" or valid_cron(t.get("cron")))]
+    criteria = [c for c in map(_text, _list(raw.get("success_criteria"))) if c] or [f"The result fully delivers: {brief}"]
     memory = raw.get("memory") if isinstance(raw.get("memory"), dict) else {}
+    memory = {k: v if isinstance(v, bool) else str(v).lower() in ("true", "yes", "1") for k, v in memory.items()}
     return Blueprint(brief=brief, agents=agents, tasks=tasks, edges=edges, triggers=triggers or [{"type": "chat"}],
                      success_criteria=criteria, permissions={a.id: ROLES[a.role][2] for a in agents},
                      memory={"long_term": True, "shared": True, **memory}, budget=budget)
@@ -118,6 +119,15 @@ def valid_cron(expr: Any) -> bool:
             if not m or (m[2] and not lo <= int(m[2]) <= int(m[3] or m[2]) <= hi):
                 return False
     return True
+
+
+def _text(v: Any) -> str:
+    """Planner text fields sometimes arrive as lists or {"criterion": "..."} objects."""
+    if isinstance(v, list):
+        return "\n".join(filter(None, map(_text, v)))
+    if isinstance(v, dict):
+        return next((x for x in v.values() if isinstance(x, str)), "")
+    return "" if v is None else str(v)
 
 
 def _list(v: Any) -> list:

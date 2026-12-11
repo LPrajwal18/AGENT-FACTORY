@@ -201,6 +201,16 @@ def test_planner_reads_llm_style_plans():
     assert build("b", {"team": [{"role": "data"}], "budget": True}).budget == build("b", None).budget
 
 
+def test_planner_text_triggers_and_memory_from_llm_shapes():
+    bp = build("b", {"team": [{"role": "data", "task": ["pull revenue", "chart it"]}],
+                     "triggers": [{"type": "Schedule", "cron": "0 9 * * 1"}, {"type": "CHAT"}, "daily"],
+                     "success_criteria": [{"criterion": "has a chart"}, "", 3],
+                     "memory": {"long_term": "no", "shared": "yes"}})
+    assert bp.tasks["data-0"] == "pull revenue\nchart it"
+    assert bp.triggers == [{"type": "schedule", "cron": "0 9 * * 1"}, {"type": "chat"}]
+    assert bp.success_criteria == ["has a chart", "3"] and bp.memory == {"long_term": False, "shared": True}
+
+
 @pytest.mark.parametrize("text,want", [
     ('Plan: {"team": [{"role": "data"}]} (see [1])', {"team": [{"role": "data"}]}),
     ('Sure! [note] [1] {"approve": false, "issues": ["x"]}', {"approve": False, "issues": ["x"]}),
