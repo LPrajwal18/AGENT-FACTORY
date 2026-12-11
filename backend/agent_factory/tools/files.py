@@ -14,12 +14,34 @@ TEXT = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".xml
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
 
+_ocr = None
+
+
+def ocr(image) -> str:
+    """Local OCR (RapidOCR, ONNX models bundled in the wheel). `image` is a path or encoded image bytes."""
+    global _ocr
+    if _ocr is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _ocr = RapidOCR()
+    result, _ = _ocr(image)
+    lines: list[list] = []  # [center_y, height, [(x, text)]]
+    for box, text, _score in sorted(result or [], key=lambda r: r[0][0][1]):
+        ys = [p[1] for p in box]
+        cy, h = sum(ys) / 4, max(ys) - min(ys)
+        line = next((ln for ln in lines if abs(ln[0] - cy) < max(ln[1], h) / 2), None)
+        if line is None:
+            lines.append(line := [cy, h, []])
+        line[2].append((box[0][0], text))
+    return "\n".join(" ".join(t for _, t in sorted(ln[2])) for ln in lines)
+
+
 def extract_text(path: Path) -> str:
     """Plain text of a supported file; also used by memory ingest."""
     ext = path.suffix.lower()
     if ext == ".pdf":
         from pypdf import PdfReader
-        return "\n\n".join(p.extract_text() or "" for p in PdfReader(path).pages)
+        # pages without a text layer are scans: OCR their images
+        return "\n\n".join(p.extract_text() or "\n".join(ocr(i.data) for i in p.images) for p in PdfReader(path).pages)
     if ext == ".docx":
         import docx
         d = docx.Document(path)
@@ -32,8 +54,9 @@ def extract_text(path: Path) -> str:
                                                           for r in ws.iter_rows(values_only=True)) for ws in wb)
     if ext in IMAGES:
         from PIL import Image
-        with Image.open(path) as im:  # shortcut: metadata only, add OCR/vision when a multimodal Message lands
-            return f"[image {path.name} {im.width}x{im.height} {im.mode}]"
+        with Image.open(path) as im:
+            head = f"[image {path.name} {im.width}x{im.height}]"
+        return f"{head}\n{ocr(str(path))}".strip()
     if ext in TEXT or not ext:
         return path.read_text("utf-8", "replace")
     raise ValueError(f"unsupported file type {ext}")
@@ -51,7 +74,7 @@ def _readable(ctx, path: str) -> Path:
     return p
 
 
-@tool("file_read", "Read a file as text (PDF, DOCX, XLSX, CSV, Markdown, text, images as metadata). "
+@tool("file_read", "Read a file as text (PDF incl. scanned, DOCX, XLSX, CSV, Markdown, text, images via OCR). "
       "Relative paths are in the run workspace.",
       {"path": {"type": "string"}, "max_chars": {"type": "integer", "default": 20000}}, READ, ["path"])
 async def file_read(args, ctx):
@@ -64,8 +87,42 @@ async def file_list(args, ctx):
     return "\n".join(str(p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file())[:20_000] or "empty"
 
 
+def _lines(content: str):
+    """(heading level or 0, text) per line; '# ' style headings."""
+    for line in content.splitlines():
+        h = len(line) - len(line.lstrip("#"))
+        yield (h, line[h:].strip()) if h and line[h:h + 1] == " " else (0, line)
+
+
+DEJAVU = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+
+
+def _pdf(p: Path, content: str, rows) -> None:
+    from fpdf import FPDF
+    pdf = FPDF()
+    pdf.add_page()
+    if DEJAVU.exists():
+        pdf.add_font("body", "", str(DEJAVU))
+        pdf.add_font("body", "B", str(DEJAVU.with_name("DejaVuSans-Bold.ttf")))  # table headings are bold
+        font = "body"
+    else:  # core fonts are latin-1 only
+        font, content = "helvetica", content.encode("latin-1", "replace").decode("latin-1")
+    for h, line in _lines(content):
+        pdf.set_font(font, size=max(20 - 3 * h, 13) if h else 11)
+        pdf.multi_cell(0, 8 if h else 6, line, new_x="LMARGIN", new_y="NEXT")
+    if rows:
+        pdf.set_font(font, size=9)
+        with pdf.table() as t:
+            for r in rows:
+                cells = t.row()
+                for v in r:
+                    cells.cell("" if v is None else str(v))
+    pdf.output(str(p))
+
+
 @tool("file_write", "Write a file into the run workspace. .xlsx/.csv take `rows` (list of lists, first row header); "
-      ".docx takes `content` (one paragraph per line, '# ' for headings); anything else writes `content` as text.",
+      ".docx/.pdf take `content` (one paragraph per line, '# ' for headings; .pdf also renders `rows` as a table); "
+      "anything else writes `content` as text.",
       {"path": {"type": "string"}, "content": {"type": "string"}, "rows": {"type": "array", "items": {"type": "array"}}},
       SANDBOX, ["path"])
 async def file_write(args, ctx):
@@ -81,13 +138,14 @@ async def file_write(args, ctx):
     elif ext == ".docx":
         import docx
         d = docx.Document()
-        for line in content.splitlines():
-            h = len(line) - len(line.lstrip("#"))
-            if h and line[h:h + 1] == " ":
-                d.add_heading(line[h:].strip(), min(h, 9))
+        for h, line in _lines(content):
+            if h:
+                d.add_heading(line, min(h, 9))
             else:
                 d.add_paragraph(line)
         d.save(p)
+    elif ext == ".pdf":
+        _pdf(p, content, rows)
     elif ext == ".csv" and rows is not None:
         buf = io.StringIO()
         csv.writer(buf).writerows(rows)

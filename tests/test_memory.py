@@ -46,6 +46,28 @@ def test_redact():
     assert "2026-12-11" in r and "1765440000000" in r and "1234567" in r and "password=[SECRET]" in r
 
 
+@pytest.mark.parametrize("text, want", [
+    ("pay with sk_live_51HxAbCdEfGhIjKlMn and rk_test_abcdef123456", "pay with [SECRET] and [SECRET]"),
+    ("hook whsec_abcdefghij1234", "hook [SECRET]"),
+    ("STRIPE_SECRET_KEY=sk_live_51Habcdefghij", "STRIPE_SECRET_KEY=[SECRET]"),
+    ("export AWS_SECRET_ACCESS_KEY=abcd1234xyz", "export AWS_SECRET_ACCESS_KEY=[SECRET]"),
+    ("GITHUB_TOKEN: 'abcd1234'", "GITHUB_TOKEN: '[SECRET]'"),
+    ("SECRET_KEY_BASE=abcdefgh", "SECRET_KEY_BASE=[SECRET]"),
+    ("OPENAI_API_KEY=\"xyz12345\"", "OPENAI_API_KEY=\"[SECRET]\""),
+    ("Call +55 12 3923-5555.", "Call [PHONE]."),
+    ("tel +44 20 7946 0958, +1-415-555-0100, +91 98765 43210", "tel [PHONE], [PHONE], [PHONE]"),
+    ("pi is 3.14159265358979 and v1.2.3", "pi is 3.14159265358979 and v1.2.3"),
+])
+def test_redact_stripe_env_intl_phone(text, want):
+    assert redact(text) == want
+
+
+def test_redact_names_and_addresses():
+    pytest.importorskip("spacy")
+    r = redact("John Smith lives at 221B Baker Street, London. We use Postgres on Friday.")
+    assert r == "[NAME] lives at [ADDRESS], London. We use Postgres on Friday."
+
+
 def test_chunks():
     assert chunks("x" * 4500) == ["x" * 2000, "x" * 2000, "x" * 500]
     assert chunks("a\n\nb") == ["a\n\nb"]

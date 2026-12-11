@@ -62,6 +62,25 @@ def test_files_roundtrip_and_sandbox(env):
     assert "out/a.xlsx" in call(env, "file_list")
 
 
+def test_pdf_write_and_ocr(env):
+    pytest.importorskip("fpdf")
+    pytest.importorskip("rapidocr_onnxruntime")
+    from PIL import Image, ImageDraw, ImageFont
+
+    call(env, "file_write", path="r.pdf", content="# Report\nRevenue grew — 12% ✓", rows=[["q", "rev"], ["Q1", 10]])
+    text = call(env, "file_read", path="r.pdf")
+    assert "Report" in text and "Revenue grew — 12%" in text and "Q1" in text
+
+    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 48)
+    im = Image.new("RGB", (700, 120), "white")
+    ImageDraw.Draw(im).text((20, 30), "Invoice 4021 paid", fill="black", font=font)
+    im.save(env["ws"] / "scan.png")
+    im.save(env["ws"] / "scan.pdf")  # image-only PDF, no text layer
+    for f in ("scan.png", "scan.pdf"):
+        line = call(env, "file_read", path=f).splitlines()[-1]
+        assert line.split()[0] == "Invoice" and "4021" in line and line.endswith("paid"), line
+
+
 def test_web_fetch_search_allowlist(env):
     def handler(req):
         if "duckduckgo" in req.url.host:
