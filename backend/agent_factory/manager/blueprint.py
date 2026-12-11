@@ -9,7 +9,7 @@ from typing import Any
 
 from agent_factory.interfaces import AgentSpec, ChatResult, Message, Provider
 
-from .roles import PONYTAIL, ROLES, roles_for
+from .roles import PONYTAIL, ROLES, role_of, roles_for
 
 DEFAULT_BUDGET = 5_000_000  # per-brief cap from the budget decisions
 TRIGGERS = {"chat", "schedule", "webhook", "email"}
@@ -66,18 +66,23 @@ def hire_spec(role: str, name: str, idx: int, prompt_extra: str = "", token_slic
 def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
     """Validate a planner reply into a Blueprint; unknown roles are dropped, empty plans fall back to keywords."""
     raw = raw if isinstance(raw, dict) else {}
-    team = [t for t in _list(raw.get("team")) if isinstance(t, dict) and t.get("role") in ROLES
-            and t["role"] not in ("critic", "manager")][:MAX_TEAM]
+    team = [{**t, "role": r} for t in _list(raw.get("team"))
+            if isinstance(t, dict) and (r := role_of(t.get("role"))) and r not in ("critic", "manager")][:MAX_TEAM]
     if not team:
         team = [{"role": r, "task": brief} for r in roles_for(brief)]
-    budget = raw.get("budget")
-    budget = min(budget, cap) if isinstance(budget, int) and budget > 0 else cap
+    try:  # LLMs send 250000, 250000.0 or "250000"; a bool is not a budget
+        budget = 0 if isinstance(raw.get("budget"), bool) else int(raw.get("budget"))
+    except (TypeError, ValueError):
+        budget = 0
+    budget = min(budget, cap) if budget > 0 else cap
     agents, tasks, by_name = [], {}, {}
     for i, t in enumerate(team):
         spec = hire_spec(t["role"], str(t.get("name") or ""), i)
         agents.append(spec)
         tasks[spec.id] = str(t.get("task") or brief)
         by_name.setdefault(spec.name.lower(), spec.id)  # duplicate names: "after" points at the first one
+    for spec in agents:  # "after" may name a role instead of a teammate
+        by_name.setdefault(spec.role, spec.id)
     edges = [[by_name[str(a).lower()], s.id] for t, s in zip(team, agents)
              for a in _list(t.get("after")) if str(a).lower() in by_name and by_name[str(a).lower()] != s.id]
     critic = hire_spec("critic", "Critic", len(agents))

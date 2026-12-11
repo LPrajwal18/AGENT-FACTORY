@@ -188,6 +188,32 @@ def test_cyclic_plan_runs_and_string_issues_stay_whole(tmp_path):
     assert [e.data["issues"] for e in evs if e.type == "debate"][0] == ["too short"]
 
 
+def test_planner_reads_llm_style_plans():
+    from agent_factory.providers import FakeProvider
+
+    reply = json.dumps({"team": [{"role": "Researcher", "name": "Scout"}, {"role": "data analyst", "name": "Dex"},
+                                 {"role": "Product Manager", "name": "PM", "after": ["research", "Dex"]},
+                                 {"role": ["qa"]}, {"role": "Critic"}],
+                        "budget": "250000"})
+    bp = asyncio.run(Manager(FakeProvider([ChatResult(reply)]), "m", None).plan("one-pager on vector DBs"))
+    assert [a.role for a in bp.agents] == ["research", "data", "product", "critic"]
+    assert bp.edges == [["research-0", "product-2"], ["data-1", "product-2"]] and bp.budget == 250000
+    assert build("b", {"team": [{"role": "data"}], "budget": True}).budget == build("b", None).budget
+
+
+@pytest.mark.parametrize("brief,roles", [
+    ("Apply for the grant", ["research"]),
+    ("Approach our leaders with a formal information pack", ["research"]),
+    ("Fix the flaky fixture in CI", ["coding", "qa"]),
+    ("Summarize this PDF and email leads", ["research", "sales"]),
+    ("Every day check the uptime of example.com", ["monitor"]),
+])
+def test_keyword_fallback_matches_whole_words(brief, roles):
+    from agent_factory.manager.roles import roles_for
+
+    assert roles_for(brief) == roles
+
+
 def test_templates_cover_role_families_and_validate():
     from agent_factory.manager import TEMPLATES, template, templates
 

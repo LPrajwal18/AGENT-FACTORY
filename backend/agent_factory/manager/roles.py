@@ -32,9 +32,9 @@ ROLES: dict[str, tuple[str, list[str], int]] = {
                "issues. Reply as JSON: {\"approve\": bool, \"issues\": [str]}.", [], 0),
 }
 
-KEYWORDS = {
-    "coding": ("build", "code", "app", "api", "script", "website", "fix", "implement", "bug"),
-    "research": ("research", "find", "compare", "market", "summar", "competitor", "learn"),
+KEYWORDS = {  # whole words plus plain inflections ("app" must not match "apply")
+    "coding": ("build", "code", "coding", "app", "api", "script", "website", "fix", "implement", "bug"),
+    "research": ("research", "find", "compare", "market", r"summar\w*", "competitor", "learn"),
     "data": ("sql", "data", "database", "csv", "excel", "metric", "dashboard", "report"),
     "support": ("support", "customer", "ticket", "faq", "helpdesk"),
     "browser": ("browser", "click", "desktop", "scrape", "form"),
@@ -45,10 +45,17 @@ KEYWORDS = {
 }
 
 
+def role_of(raw) -> str | None:
+    """Planner role as written by an LLM ("Research", "data analyst", "QA engineer") -> a ROLES key."""
+    s = raw.strip().lower() if isinstance(raw, str) else ""
+    return next((r for r in ROLES if s == r or s.startswith(r + " ") or s.startswith(r + "er")), None)
+
+
 def roles_for(brief: str) -> list[str]:
     """Keyword fallback when the planner LLM gives no usable blueprint."""
     b = brief.lower()
-    picked = [r for r, words in KEYWORDS.items() if any(re.search(rf"\b{w}", b) for w in words)] or ["research"]
+    picked = [r for r, words in KEYWORDS.items()
+              if any(re.search(rf"\b{w}(s|es|ed|ing)?\b", b) for w in words)] or ["research"]
     if "coding" in picked:
         picked.append("qa")
     return picked
