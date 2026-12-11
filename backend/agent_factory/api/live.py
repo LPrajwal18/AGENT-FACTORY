@@ -30,6 +30,7 @@ from ..runtime import TraceStore, hirer, record, replay
 from ..scheduler import Gmail, Scheduler, make_router
 from ..tools import default_registry
 from ..tools.base import settings as tool_settings
+from ..tools.computer import close_browser
 
 ROOT = Path(__file__).resolve().parents[3]
 KIND = {"product": "pm"}  # role -> UI agent kind where they differ
@@ -163,16 +164,17 @@ class Factory:
                          memory=self.memory)
             m = Manager(provider, model, hire, budget=self.governor, approve=self.approve,
                         notify=self.gmail.notify if self.gmail else None,
-                        scorer=judge_scorer(judged, model), workspace=str(self.dir / "runs"))
+                        scorer=judge_scorer(provider, model), workspace=str(self.dir / "runs"))  # Manager charges scorer tokens
             async for ev in record(m.run(s["brief"], bp), self.store):
                 if ev.agent_id == "manager" and ev.type == "run.start":
                     s["run_id"] = ev.run_id
                 if ev.agent_id == "manager" and ev.type == "run.end":
                     s.update(output=ev.data.get("output", ""), error=ev.data.get("error"))
+                    await close_browser(ev.run_id)  # one browser per run, shared by its agents
             s["status"] = "failed" if s.get("error") else "evaluating"
             cases, _ = await generate(s["brief"], bp.success_criteria, judged, model)
             rep = await score(cases, s.get("output", ""), workspace=str(self.dir / "runs" / s["run_id"]),
-                              provider=judged, model=model)
+                              provider=judged, model=model, sql_tool=self.registry.tools.get("sql_query"))
             s["report"] = rep
             s["version"] = self.history.record(s["id"], {"brief": s["brief"], **bp.to_dict()}, rep.score, promote=True)
             s["status"] = "failed" if s.get("error") else "done"
