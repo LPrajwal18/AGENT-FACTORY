@@ -88,10 +88,14 @@ class LLMAgent:
 
     async def _loop(self, task: str, ctx: RunContext, t0: int) -> AsyncIterator[TraceEvent]:
         if self.memory:
-            hits = await self.memory.recall(task, agent_id=self.spec.id, k=5)
+            try:
+                hits = await self.memory.recall(task, agent_id=self.spec.id, k=5)
+            except Exception as e:  # memory is an aid; an offline embedder must not fail the run
+                hits = []
+                yield self._ev(ctx, "memory.recall", data={"hits": [], "error": f"{type(e).__name__}: {e}"})
             if hits:  # retrieval instead of stuffing whole documents
                 task += "\n\nRelevant memory:\n" + "\n".join(f"- {h.text} ({h.source})" for h in hits)
-            yield self._ev(ctx, "memory.recall", data={"hits": [{"source": h.source, "score": h.score} for h in hits]})
+                yield self._ev(ctx, "memory.recall", data={"hits": [{"source": h.source, "score": h.score} for h in hits]})
         msgs = [Message("system", self._system()), Message("user", task)]
         specs = [t.spec for t in self.tools.values()] or None
         downshifted = False

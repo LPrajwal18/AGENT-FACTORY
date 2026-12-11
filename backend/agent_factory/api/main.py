@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -15,6 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import live
 from .mock_session import PROVIDERS, SESSION
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -22,7 +24,16 @@ DIST = ROOT / "frontend" / "dist"
 LOCAL_DIR = Path(os.environ.get("AGENT_FACTORY_LOCAL_DIR", ROOT / ".local"))
 SETTINGS_FILE = LOCAL_DIR / "settings.json"
 
-app = FastAPI(title="Agent Factory (mock)", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    live.factory().start()
+    yield
+    live.factory().stop()
+
+
+app = FastAPI(title="Agent Factory", version="0.1.0", lifespan=lifespan)
+app.include_router(live.router)  # both before the SPA catch-all below
+app.include_router(live.scheduler_router)
 
 
 class SettingsIn(BaseModel):
