@@ -273,6 +273,9 @@ class Company:
             elif med and cps and cps > COST_OUTLIER * med:
                 decisions.append(self._decide(e, "benched", "bench", f"cost per success ${cps} is over "
                                               f"{COST_OUTLIER:.0f}x the {e['role']} median ${med}"))
+            elif perf < RETRAIN_BELOW and self._last_decision(e["id"]) == "retrain":
+                decisions.append(self._decide(e, "benched", "bench", f"{stats}: still below {RETRAIN_BELOW} after "
+                                              f"retraining to v{e['version']}"))
             elif perf < RETRAIN_BELOW:
                 await self._retrain(e, stats)
                 self._set(e["id"], decided_runs=e["runs"])
@@ -283,6 +286,12 @@ class Company:
                 self.log(e, "promote", reason)
                 decisions.append({"employee": e["id"], "action": "promote", "reason": reason})
         return decisions
+
+    def _last_decision(self, eid: str) -> str | None:
+        """Latest logged action about the employee, ignoring the Manager's mid-run replacements."""
+        row = self.db.execute("SELECT action FROM hiring_log WHERE employee_id = ? AND action != 'replace' "
+                              "ORDER BY rowid DESC LIMIT 1", (eid,)).fetchone()
+        return row[0] if row else None
 
     def _decide(self, e: dict, status: str, action: str, reason: str) -> dict[str, Any]:
         self.set_status(e["id"], status, reason, action)

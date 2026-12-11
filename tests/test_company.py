@@ -110,6 +110,11 @@ def test_reviews_fire_bench_retrain_promote_and_log_reasons(tmp_path):
     assert status[ids["sales"]]["rank"] == "mid"
     assert c.versions(ids["support"])[-1]["prompt"].endswith("Double-check every answer.")
     assert asyncio.run(c.review()) == []  # nothing new until 3 more runs since each decision
+    for _ in range(3):
+        run(c, plan("support"))
+    again = {d["employee"]: d for d in asyncio.run(c.review())}
+    assert again[ids["support"]]["action"] == "bench"  # retrained once, still weak
+    assert "after retraining to v2" in again[ids["support"]]["reason"]
 
     run(c, plan("research", "data"), "third brief")
     log = c.hiring_log()
