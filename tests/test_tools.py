@@ -81,6 +81,20 @@ def test_pdf_write_and_ocr(env):
         assert line.split()[0] == "Invoice" and "4021" in line and line.endswith("paid"), line
 
 
+def test_desktop_routing(env, monkeypatch):
+    from agent_factory.tools import computer, desktop_agent
+
+    monkeypatch.setattr(desktop_agent, "act", lambda args, shot: {"screen": [10, 10], "screenshot": shot})
+    computer.windows_python.cache_clear()
+    env["configure"]({"desktop": {"python": "native"}})
+    out = json.loads(call(env, "desktop", action="screenshot"))
+    assert out["screen"] == [10, 10] and "/screenshots/desktop-" in out["screenshot"]
+    computer.windows_python.cache_clear()
+    env["configure"]({"desktop": {"python": "/win/python.exe"}})
+    assert computer.windows_python() == "/win/python.exe"
+    computer.windows_python.cache_clear()
+
+
 def test_web_fetch_search_allowlist(env):
     def handler(req):
         if "duckduckgo" in req.url.host:

@@ -6,13 +6,19 @@ Output convention: JSON with a `screenshot` key holding a workspace path; runtim
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
+import os
+import subprocess
 import time
+from pathlib import Path
 
-from .base import NETWORK, check_host, clip, in_workspace, tool
+from . import desktop_agent
+from .base import NETWORK, check_host, clip, in_workspace, settings, tool
 
 _pages: dict[str, object] = {}  # run_id -> playwright page
 _pw = None
+LIBS = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", Path.home() / ".cache/ms-playwright")) / "libs"
 
 
 async def _page(ctx):
@@ -20,15 +26,22 @@ async def _page(ctx):
     if ctx.run_id not in _pages:
         from playwright.async_api import async_playwright
         _pw = _pw or await async_playwright().start()
-        browser = await _pw.chromium.launch(headless=True)
+        env = dict(os.environ)
+        if LIBS.is_dir():  # libraries unpacked by scripts/browser-setup.sh when there is no sudo
+            env["LD_LIBRARY_PATH"] = f"{LIBS}:{env.get('LD_LIBRARY_PATH', '')}"
+        browser = await _pw.chromium.launch(headless=True, env=env)
         _pages[ctx.run_id] = await browser.new_page()
     return _pages[ctx.run_id]
 
 
 async def close_browser(run_id: str) -> None:
     """Runtime calls this at run.end."""
+    global _pw
     if page := _pages.pop(run_id, None):
         await page.context.browser.close()
+    if _pw and not _pages:
+        await _pw.stop()
+        _pw = None
 
 
 def _shot_path(ctx, kind: str):
@@ -60,22 +73,36 @@ async def browser(args, ctx):
     return json.dumps({"url": page.url, "title": await page.title(), "screenshot": str(shot)})
 
 
-def _desktop(args, shot):
-    import pyautogui
-    a = args["action"]
-    if a == "click":
-        pyautogui.click(args["x"], args["y"], button=args.get("button", "left"), clicks=args.get("clicks", 1))
-    elif a == "move":
-        pyautogui.moveTo(args["x"], args["y"])
-    elif a == "type":
-        pyautogui.write(args["text"], interval=0.01)
-    elif a == "hotkey":
-        pyautogui.hotkey(*args["keys"])
-    elif a == "scroll":
-        pyautogui.scroll(args["amount"])
-    pyautogui.screenshot(str(shot))
-    w, h = pyautogui.size()
-    return json.dumps({"screen": [w, h], "screenshot": str(shot)})
+def _out(*cmd: str) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True, cwd="/", check=True).stdout.strip()
+
+
+@functools.cache
+def windows_python() -> str | None:
+    """On WSL the owner's desktop is Windows (WSLg's X display only shows Linux apps), so desktop control runs in
+    Windows Python (scripts/desktop-setup.sh). `tools.desktop.python` overrides the path; "native" uses this process."""
+    p = settings().get("desktop", {}).get("python")
+    if p:
+        return None if p == "native" else p
+    try:
+        if "microsoft" not in Path("/proc/version").read_text().lower():
+            return None
+    except OSError:
+        return None
+    appdata = _out("cmd.exe", "/c", "echo %LOCALAPPDATA%")
+    return _out("wslpath", "-u", appdata + r"\agent-factory\desktop-venv\Scripts\python.exe")
+
+
+def _desktop(args, shot: Path) -> str:
+    winpy = windows_python()
+    if winpy is None:
+        return json.dumps(desktop_agent.act(args, str(shot)))
+    req = json.dumps({"args": args, "shot": _out("wslpath", "-w", str(shot))})
+    r = subprocess.run([winpy, _out("wslpath", "-w", desktop_agent.__file__)], input=req, capture_output=True,
+                       text=True, timeout=60)
+    if r.returncode:
+        raise RuntimeError(f"windows desktop agent failed: {r.stderr.strip()[-500:]}")
+    return json.dumps({**json.loads(r.stdout), "screenshot": str(shot)})
 
 
 @tool("desktop", "Control the owner's desktop: action screenshot | click {x, y, button?, clicks?} | move {x, y} | "
