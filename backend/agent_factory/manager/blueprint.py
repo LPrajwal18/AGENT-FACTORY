@@ -13,6 +13,7 @@ from .roles import PONYTAIL, ROLES, roles_for
 
 DEFAULT_BUDGET = 5_000_000  # per-brief cap from the budget decisions
 TRIGGERS = {"chat", "schedule", "webhook", "email"}
+MAX_TEAM = 8  # each hire is charged to the brief; more agents than this only thins every slice
 
 PLAN_PROMPT = """You are the Manager of an AI agent company. Turn the owner's brief into a team blueprint.
 Available roles: {roles}.
@@ -65,8 +66,8 @@ def hire_spec(role: str, name: str, idx: int, prompt_extra: str = "", token_slic
 def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
     """Validate a planner reply into a Blueprint; unknown roles are dropped, empty plans fall back to keywords."""
     raw = raw if isinstance(raw, dict) else {}
-    team = [t for t in raw.get("team") or [] if isinstance(t, dict) and t.get("role") in ROLES
-            and t["role"] not in ("critic", "manager")]
+    team = [t for t in _list(raw.get("team")) if isinstance(t, dict) and t.get("role") in ROLES
+            and t["role"] not in ("critic", "manager")][:MAX_TEAM]
     if not team:
         team = [{"role": r, "task": brief} for r in roles_for(brief)]
     budget = raw.get("budget")
@@ -76,19 +77,25 @@ def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
         spec = hire_spec(t["role"], str(t.get("name") or ""), i)
         agents.append(spec)
         tasks[spec.id] = str(t.get("task") or brief)
-        by_name[spec.name.lower()] = spec.id
+        by_name.setdefault(spec.name.lower(), spec.id)  # duplicate names: "after" points at the first one
     edges = [[by_name[str(a).lower()], s.id] for t, s in zip(team, agents)
-             for a in t.get("after") or [] if str(a).lower() in by_name and by_name[str(a).lower()] != s.id]
+             for a in _list(t.get("after")) if str(a).lower() in by_name and by_name[str(a).lower()] != s.id]
     critic = hire_spec("critic", "Critic", len(agents))
     agents.append(critic)
     share = budget // (len(agents) + 1)  # +1 keeps a slice for the Manager's own planning/merge calls
     for a in agents:
         a.token_slice = share
-    triggers = [t for t in raw.get("triggers") or [] if isinstance(t, dict) and t.get("type") in TRIGGERS]
-    criteria = [str(c) for c in raw.get("success_criteria") or [] if c] or [f"The result fully delivers: {brief}"]
+    triggers = [t for t in _list(raw.get("triggers")) if isinstance(t, dict) and t.get("type") in TRIGGERS]
+    criteria = [str(c) for c in _list(raw.get("success_criteria")) if c] or [f"The result fully delivers: {brief}"]
+    memory = raw.get("memory") if isinstance(raw.get("memory"), dict) else {}
     return Blueprint(brief=brief, agents=agents, tasks=tasks, edges=edges, triggers=triggers or [{"type": "chat"}],
                      success_criteria=criteria, permissions={a.id: ROLES[a.role][2] for a in agents},
-                     memory={**{"long_term": True, "shared": True}, **(raw.get("memory") or {})}, budget=budget)
+                     memory={"long_term": True, "shared": True, **memory}, budget=budget)
+
+
+def _list(v: Any) -> list:
+    """Planner JSON is untrusted: a lone string or object stands for a one-item list."""
+    return v if isinstance(v, list) else [] if v is None or v == "" else [v]
 
 
 async def plan(brief: str, provider: Provider, model: str, *, cap: int = DEFAULT_BUDGET,
