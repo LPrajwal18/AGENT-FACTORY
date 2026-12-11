@@ -68,14 +68,15 @@ function Connectors() {
                 : <div className="stack" style={{ gap: 6, marginTop: 6 }}>
                     <input className="input mono" placeholder="OAuth client id (….apps.googleusercontent.com)" value={input.gid || ''} onChange={set('gid')} />
                     <input className="input mono" type="password" autoComplete="off" placeholder="OAuth client secret" value={input.gsecret || ''} onChange={set('gsecret')} />
-                    <div className="row muted xs">Redirect URI: <span className="mono">{window.location.origin}/api/connectors/google/callback</span>
+                    <div className="muted xs" style={{ wordBreak: 'break-all' }}>Add this redirect URI to the client: <span className="mono">{window.location.origin}/api/connectors/google/callback</span></div>
+                    <div className="row">
                       <button className="btn sm right" disabled={busy === 'google' || !input.gid || !input.gsecret} onClick={() => call('google', 'POST', '/api/connectors/google/client', { client_id: input.gid, client_secret: input.gsecret })
                         .then((d) => d && (setInput((i) => ({ ...i, gsecret: '' })), toast('Google client saved. Click Connect Google.')))}>Save client</button>
                     </div>
                   </div>
             ) : (
               <div className="row" style={{ marginTop: 6 }}>
-                <input className="input mono" type="password" autoComplete="off" placeholder={HINT[c.id]} value={input[c.id] || ''} onChange={set(c.id)} />
+                <input className="input mono" style={{ flex: 1, minWidth: 0 }} type="password" autoComplete="off" placeholder={HINT[c.id]} value={input[c.id] || ''} onChange={set(c.id)} />
                 <button className="btn sm" disabled={busy === c.id || !input[c.id]} onClick={() => call(c.id, 'POST', `/api/connectors/${c.id}`, { token: input[c.id] })
                   .then((d) => d && (setInput((i) => ({ ...i, [c.id]: '' })), toast(`Connected ${d.account}`)))}>Connect</button>
               </div>
