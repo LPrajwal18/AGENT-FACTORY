@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[3]
 CONTEXT_TARGET = 32_000  # used when no governor is attached
 CONTEXT_HARD = 100_000
 KEEP_TAIL = 4  # recent messages kept verbatim when compacting
+CALL_TIMEOUT = 600  # seconds for one whole model call; providers also time out on 120s of stream silence
+OVERFLOW_SHRINKS = 2  # compact-and-retry rounds after the vendor reports a context overflow
 PLANNING = ("Work step by step. On your first turn, state a short numbered plan, then act. Use tools when they help. "
             "When done, reply with the final result and no tool calls.")
 
@@ -100,28 +102,31 @@ class LLMAgent:
                 yield self._ev(ctx, "budget.downshift", data={"max_context": d.max_context})
             limit = min(d.max_context, CONTEXT_HARD)
             if estimate(msgs) > limit:
-                before, tc = estimate(msgs), now_ms()
-                msgs, usage = await self._compact(msgs, limit)
-                after = estimate(msgs)
-                yield self._ev(ctx, "compact", tc, usage=usage, data={"before": before, "after": after,
-                               "saved": {"compaction": max(0, before - after - (usage.output_tokens if usage else 0))}})
+                msgs, ev = await self._shrink(ctx, msgs, limit, "context target")
+                yield ev
 
-            res = None
+            res, attempt, shrinks = None, 0, 0
             on_text = (lambda t: self.on_delta(ctx.run_id, self.spec.id, t)) if self.on_delta else None
-            for attempt in range(self.retries + 1):
+            while res is None:
                 tc = now_ms()
                 try:
-                    res = await self.provider.chat(msgs, model=self.model, tools=specs, max_tokens=self.max_tokens,
-                                                   on_text=on_text)
-                    break
+                    res = await asyncio.wait_for(self.provider.chat(
+                        msgs, model=self.model, tools=specs, max_tokens=self.max_tokens, on_text=on_text), CALL_TIMEOUT)
                 except Exception as e:
                     err = str(e) or type(e).__name__
-                    if attempt == self.retries:
+                    if getattr(e, "overflow", False) and shrinks < OVERFLOW_SHRINKS:  # vendor's window < our estimate
+                        shrinks += 1
+                        limit = max(2_000, min(limit, estimate(msgs)) // 2)
+                        msgs, ev = await self._shrink(ctx, msgs, limit, "context overflow")
+                        yield ev
+                        continue
+                    if attempt >= self.retries or not getattr(e, "retryable", True):  # e.g. 401: retrying won't help
                         yield self._ev(ctx, "error", data={"error": err, "escalate": True})
                         yield self._ev(ctx, "run.end", t0, data={"error": err})
                         return
-                    yield self._ev(ctx, "retry", data={"attempt": attempt + 1, "error": err})
-                    await asyncio.sleep(self.backoff * 2 ** attempt)
+                    attempt += 1
+                    yield self._ev(ctx, "retry", data={"attempt": attempt, "error": err})
+                    await asyncio.sleep(self.backoff * 2 ** (attempt - 1))
             yield self._ev(ctx, "llm", tc, name=f"step {step + 1}", usage=res.usage,
                            data={"model": res.model, "text": res.text, "tool_calls": [asdict(c) for c in res.tool_calls]})
             if step == 0 and res.text and res.tool_calls:
@@ -143,7 +148,10 @@ class LLMAgent:
         """Permission ladder: level 4 never runs, level 3 needs the owner's approval. Errors go back to the model."""
         tool, t0, out = self.tools.get(call.name), now_ms(), None
         if not tool:
-            out = f"error: unknown tool {call.name}"
+            out = f"error: unknown tool {call.name}; available: {', '.join(self.tools) or 'none'}"
+        elif set(call.args) == {"_raw"}:  # arguments the provider could not parse or repair
+            out = (f"error: the arguments for {call.name} were not valid JSON: {str(call.args['_raw'])[:300]!r}. "
+                   "Call it again with one JSON object that matches its parameters.")
         elif tool.spec.level >= 4:
             out = f"error: {call.name} is never allowed"
         elif tool.spec.level == 3:
@@ -165,6 +173,14 @@ class LLMAgent:
         if not self.budget:
             return BudgetDecision(True, CONTEXT_TARGET)
         return self.budget.check(run_id=ctx.run_id, agent_id=self.spec.id, est_tokens=estimate(msgs) + self.max_tokens)
+
+    async def _shrink(self, ctx: RunContext, msgs: list[Message], limit: int, reason: str):
+        before, tc = estimate(msgs), now_ms()
+        msgs, usage = await self._compact(msgs, limit)
+        after = estimate(msgs)
+        return msgs, self._ev(ctx, "compact", tc, usage=usage, data={
+            "before": before, "after": after, "reason": reason,
+            "saved": {"compaction": max(0, before - after - (usage.output_tokens if usage else 0))}})
 
     async def _compact(self, msgs: list[Message], limit: int):
         """Rolling summarization: fold everything between the task and the recent tail into the task message."""

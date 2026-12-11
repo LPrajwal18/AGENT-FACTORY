@@ -5,7 +5,7 @@ from agent_factory.budget import Governor
 from agent_factory.interfaces import (Agent, AgentSpec, BudgetDecision, ChatResult, RunContext, ToolCall, ToolSpec,
                                       TraceEvent, Usage)
 from agent_factory.manager import Manager
-from agent_factory.providers import FakeProvider
+from agent_factory.providers import ContextOverflow, FakeProvider, ProviderError
 from agent_factory.runtime import LLMAgent, ReplayProvider, TraceStore, hirer, record, replay
 
 
@@ -64,6 +64,21 @@ def test_retries_then_escalates():
     evs = collect(agent.run("t", ctx()))
     assert [e.type for e in evs].count("retry") == 2
     assert evs[-2].data["escalate"] and evs[-1].type == "run.end" and "503" in evs[-1].data["error"]
+
+
+def test_overflow_compacts_bad_args_recover_auth_fails_fast():
+    script = [ChatResult("", [ToolCall("c1", "sql.query", {"_raw": "{q: oops"})]),
+              ContextOverflow(400, "This model's maximum context length is 8192 tokens"),
+              ChatResult("answer")]  # history this short is trimmed (fit) rather than summarized
+    fake = FakeProvider(script)
+    evs = collect(LLMAgent(SPEC, fake, "m", tools={"sql.query": Echo("sql.query")}, backoff=0).run("t", ctx()))
+    tool = next(e for e in evs if e.type == "tool")
+    assert "not valid JSON" in tool.data["output"]
+    assert any(e.type == "compact" and e.data["reason"] == "context overflow" for e in evs)
+    assert evs[-1].data["output"] == "answer" and "retry" not in [e.type for e in evs]
+
+    denied = collect(LLMAgent(SPEC, FakeProvider([ProviderError(401, "bad key")] * 3), "m", backoff=0).run("t", ctx()))
+    assert "retry" not in [e.type for e in denied] and "401" in denied[-1].data["error"]
 
 
 class TinyBudget:

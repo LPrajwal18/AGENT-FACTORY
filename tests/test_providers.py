@@ -18,6 +18,43 @@ def sse_client(events: list[dict], seen: list):
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
+def test_backoff_on_429_overflow_and_arg_repair():
+    from agent_factory.providers.common import ContextOverflow, ProviderError, parse_args, sse
+
+    answers = [httpx.Response(429, text="slow down", headers={"retry-after": "3"}),
+               httpx.Response(503, text="overloaded"),
+               httpx.Response(200, text='data: {"ok": 1}\n\ndata: not json\n\ndata: [DONE]\n\n')]
+    waits = []
+
+    async def sleep(s):
+        waits.append(s)
+
+    async def go(client, **kw):
+        return [x async for x in sse(client, "https://x/v1/chat", {}, {}, sleep=sleep, **kw)]
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: answers.pop(0)))
+    assert asyncio.run(go(client)) == [{"ok": 1}] and waits[0] == 3 and len(waits) == 2
+
+    def timeout(req):
+        raise httpx.ReadTimeout("slow", request=req)
+
+    try:
+        asyncio.run(go(httpx.AsyncClient(transport=httpx.MockTransport(timeout)), attempts=2))
+        raise AssertionError("expected a timeout")
+    except ProviderError as e:
+        assert e.status == 0 and e.retryable and len(waits) == 3
+
+    big = httpx.MockTransport(lambda req: httpx.Response(400, text='{"error": "prompt is too long: 210000 tokens"}'))
+    try:
+        asyncio.run(go(httpx.AsyncClient(transport=big)))
+        raise AssertionError("expected overflow")
+    except ContextOverflow as e:
+        assert e.overflow and not e.retryable
+
+    assert parse_args('```json\n{"q": "x",}\n```') == {"q": "x"}
+    assert parse_args('Sure: {"q": 1}') == {"q": 1} and parse_args("{q: 1") == {"_raw": "{q: 1"}
+
+
 def test_openai_compat_streams_text_tools_usage():
     events = [
         {"choices": [{"delta": {"content": "Hel"}}]},

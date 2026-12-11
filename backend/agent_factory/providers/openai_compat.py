@@ -10,7 +10,7 @@ from typing import Callable
 import httpx
 
 from ..interfaces import ChatResult, Message, ToolCall, ToolSpec, Usage
-from .common import ProviderError, parse_args, priced, safe_name, sse, tool_names
+from .common import TIMEOUT, error, parse_args, priced, safe_name, sse, tool_names
 
 
 class OpenAICompat:
@@ -21,7 +21,7 @@ class OpenAICompat:
         self._headers = {"Authorization": f"Bearer {api_key}"}
         self._max_field = max_tokens_field
         self._embed_model = embed_model
-        self._client = client or httpx.AsyncClient(timeout=httpx.Timeout(300, connect=15))
+        self._client = client or httpx.AsyncClient(timeout=TIMEOUT)
 
     def __repr__(self) -> str:  # keep the key out of logs and tracebacks
         return f"OpenAICompat({self.id})"
@@ -78,5 +78,5 @@ class OpenAICompat:
             raise NotImplementedError(f"{self.id} has no embeddings endpoint; use local embeddings")
         resp = await self._client.post(f"{self._url}/embeddings", headers=self._headers, json={"model": model, "input": texts})
         if resp.status_code >= 400:
-            raise ProviderError(resp.status_code, resp.text)
+            raise error(resp.status_code, resp.text)
         return [d["embedding"] for d in sorted(resp.json()["data"], key=lambda d: d["index"])]

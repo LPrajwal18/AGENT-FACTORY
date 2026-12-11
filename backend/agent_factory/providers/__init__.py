@@ -11,11 +11,12 @@ from pathlib import Path
 
 from ..interfaces import Provider
 from .anthropic import Anthropic
-from .common import PRICES, ProviderError
+from .common import PRICES, ContextOverflow, ProviderError
 from .fake import FakeProvider
 from .openai_compat import OpenAICompat
 
-__all__ = ["Anthropic", "FakeProvider", "OpenAICompat", "PRICES", "ProviderError", "make", "from_settings", "settings_path"]
+__all__ = ["Anthropic", "ContextOverflow", "FakeProvider", "OpenAICompat", "PRICES", "ProviderError", "make",
+           "from_settings", "settings_path"]
 
 # id -> (base_url, max-tokens field name, embeddings model or None)
 OPENAI_COMPAT = {

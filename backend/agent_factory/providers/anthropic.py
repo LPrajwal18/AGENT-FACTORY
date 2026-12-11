@@ -8,7 +8,7 @@ from typing import Callable
 import httpx
 
 from ..interfaces import ChatResult, Message, ToolCall, ToolSpec, Usage
-from .common import ProviderError, parse_args, priced, safe_name, sse, tool_names
+from .common import TIMEOUT, error, parse_args, priced, safe_name, sse, tool_names
 
 CACHE = {"type": "ephemeral"}
 
@@ -20,7 +20,7 @@ class Anthropic:
                  client: httpx.AsyncClient | None = None):
         self._url = base_url.rstrip("/")
         self._headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
-        self._client = client or httpx.AsyncClient(timeout=httpx.Timeout(300, connect=15))
+        self._client = client or httpx.AsyncClient(timeout=TIMEOUT)
 
     def __repr__(self) -> str:  # keep the key out of logs and tracebacks
         return "Anthropic()"
@@ -81,7 +81,7 @@ class Anthropic:
             elif kind == "message_delta" and ev.get("usage"):
                 usage.output_tokens = ev["usage"].get("output_tokens", usage.output_tokens)
             elif kind == "error":
-                raise ProviderError(529 if "overloaded" in json.dumps(ev) else 500, json.dumps(ev.get("error")))
+                raise error(529 if "overloaded" in json.dumps(ev) else 500, json.dumps(ev.get("error")))
         calls = [ToolCall(b["id"], names.get(b["name"], b["name"]), parse_args(b["args"])) for _, b in sorted(blocks.items())]
         return ChatResult("".join(text), calls, priced(model, usage), model)
 
