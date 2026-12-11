@@ -169,7 +169,7 @@ def test_raising_scorer_fails_the_case_not_the_run(tmp_path):
 
 def test_hire_refused_when_budget_runs_out(tmp_path):
     m = Manager(FakeProvider({"team": [{"role": "research", "task": "t"}], "budget": 100}), "m", FakeAgent,
-                workspace=str(tmp_path))
+                workspace=str(tmp_path), cap=100)
     evs = asyncio.run(collect(m.run("x")))
     assert any(e.name == "hire.refused" for e in evs) and evs[-1].data["error"]
 

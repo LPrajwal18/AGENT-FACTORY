@@ -12,6 +12,7 @@ from agent_factory.interfaces import AgentSpec, ChatResult, Message, Provider
 from .roles import PONYTAIL, ROLES, role_of, roles_for
 
 DEFAULT_BUDGET = 5_000_000  # per-brief cap from the budget decisions
+MIN_SLICE = 30_000  # floor per agent: real team runs used 10-30k tokens each, LLM estimates can be far lower
 TRIGGERS = {"chat", "schedule", "webhook", "email"}
 MAX_TEAM = 8  # each hire is charged to the brief; more agents than this only thins every slice
 
@@ -91,6 +92,7 @@ def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
              for a in _list(t.get("after")) if str(a).lower() in by_name and by_name[str(a).lower()] != s.id]
     critic = hire_spec("critic", "Critic", len(agents))
     agents.append(critic)
+    budget = min(cap, max(budget, MIN_SLICE * (len(agents) + 1)))
     share = budget // (len(agents) + 1)  # +1 keeps a slice for the Manager's own planning/merge calls
     for a in agents:
         a.token_slice = share

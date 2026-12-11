@@ -199,6 +199,9 @@ def test_planner_reads_llm_style_plans():
     assert [a.role for a in bp.agents] == ["research", "data", "product", "critic"]
     assert bp.edges == [["research-0", "product-2"], ["data-1", "product-2"]] and bp.budget == 250000
     assert build("b", {"team": [{"role": "data"}], "budget": True}).budget == build("b", None).budget
+    low = build("b", {"team": [{"role": "data"}], "budget": 8000})  # a real planner reply: too small to run anyone
+    assert low.budget == 90_000 and all(a.token_slice == 30_000 for a in low.agents)
+    assert build("b", {"team": [{"role": "data"}], "budget": 8000}, cap=50_000).budget == 50_000  # never above the cap
 
 
 def test_planner_text_triggers_and_memory_from_llm_shapes():
