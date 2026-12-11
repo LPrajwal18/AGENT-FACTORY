@@ -37,6 +37,8 @@ export default function Team() {
     badge: n.id === 'manager' ? null : `v${n.version}${n.score != null ? ` · ${n.score.toFixed(2)}` : ''}${n.status === 'benched' ? ' · benched' : ''}` }))
   const showOrg = view === 'org' && org
   const emp = company?.roster.find((e) => e.id === picked)
+  const [model, setModel] = useState(null)
+  useEffect(() => { fetch('/api/settings').then((r) => r.json()).then((x) => setModel(x.model)).catch(() => {}) }, [])
   const [detail, setDetail] = useState(null)
   useEffect(() => {
     setDetail(null)
@@ -93,7 +95,7 @@ export default function Team() {
               <div className="muted xs" style={{ marginBottom: 4 }}>Tools</div>
               <div className="row" style={{ flexWrap: 'wrap', gap: 4 }}>{a.tools.map((t) => <span key={t} className="tag">{t}</span>)}</div>
               <div className="muted xs" style={{ margin: '10px 0 4px' }}>Model</div>
-              <span className="tag">claude-sonnet-4-5 (workspace default)</span>
+              <span className="tag">{model || 'claude-sonnet-4-5'} (workspace default)</span>
             </Card>
           )}
 
