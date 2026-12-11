@@ -41,6 +41,7 @@ app.add_middleware(CORSMiddleware, allow_methods=["*"], allow_headers=["*"], all
 app.include_router(live.router)  # all before the SPA catch-all below
 app.include_router(live.scheduler_router)
 app.include_router(live.fleet_router)
+app.include_router(live.company_router)
 
 
 class SettingsIn(BaseModel):

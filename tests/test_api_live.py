@@ -80,6 +80,13 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert c.post("/api/blueprint/approve").json()["status"] == "queued"
         s = wait(c, "done", "failed")
         assert s["status"] == "done", s
+        team = c.get("/api/team").json()  # staffed from the company roster: employee ids, org and hiring log
+        roster = {e["id"] for e in team["roster"]}
+        assert roster and {a["id"] for a in team["agents"][1:]} <= roster
+        assert team["org"]["agents"][0]["name"] == "CEO" and team["hiring_log"][-1]["action"] == "hire"
+        assert {e["id"] for e in c.get("/api/team/roster").json()} == roster
+        assert all(e["runs"] >= 1 for e in team["roster"])
+        assert c.post("/api/team/review").status_code == 403  # company router mounted; local-only
 
         trace = c.get("/api/runs/latest").json()
         assert trace["run_id"] == s["run_id"] and trace["totals"]["tokens"] > 0 and trace["approval"] is None

@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 from .. import providers
 from ..budget import Governor
+from ..company import Company, make_company_router
 from ..evals import History, generate, judge_scorer, llm_mutator, score
 from ..fleet import Fleet, make_fleet_router
 from ..interfaces import TraceEvent
@@ -93,15 +94,34 @@ def load_gmail(path: Path) -> Gmail | None:
         return None
 
 
+class CurrentManager:
+    """The Manager the Company holds: rebuilt per call from the current model settings. Retrain calls are metered
+    under a per-day `company-<date>` brief."""
+
+    def __init__(self, f: "Factory"):
+        self.f = f
+
+    def run(self, brief: str, bp: Blueprint | None = None, **kw):
+        return self.f.manager(*providers.from_settings()).run(brief, bp, **kw)
+
+    @property
+    def provider(self) -> Metered:
+        rid = "company-" + datetime.now().strftime("%Y-%m-%d")
+        return Metered(providers.from_settings()[0], self.f.emit, rid, "retrain", self.f.governor)
+
+    @property
+    def model(self) -> str:
+        return providers.from_settings()[1]
+
+
 class LiveManager:
-    """The Manager Fleet runs: built per run from the current model settings, events stored and charged."""
+    """What Fleet runs: briefs staffed from the company roster, events stored and charged."""
 
     def __init__(self, f: "Factory"):
         self.f = f
 
     async def run(self, brief: str, bp: Blueprint):
-        provider, model = providers.from_settings()
-        async for ev in record(self.f.manager(provider, model).run(brief, bp), self.f.store):
+        async for ev in record(self.f.company.run(brief, bp), self.f.store):
             if ev.agent_id == "manager" and ev.type == "run.end":
                 await close_browser(ev.run_id)
             yield ev
@@ -117,6 +137,7 @@ class Factory:
         self.gmail = load_gmail(local_dir / "gmail.json")
         if self.gmail:
             self.governor.alert_hooks.append(self.gmail.alert_hook)
+        self.company = Company(db, CurrentManager(self))
         self.fleet = Fleet(db, LiveManager(self))
         self.scheduler = self.fleet.scheduler = Scheduler(self.fleet.scheduler_run(self.run_brief), db)
         self.sessions: dict[str, dict[str, Any]] = {}  # insertion order: newest last
@@ -144,6 +165,7 @@ class Factory:
         """Background work for the app's lifetime: schedules, daily trace purge, email triggers."""
         self.spawn(self.scheduler.serve())
         self.spawn(self.purge_daily())
+        self.spawn(self.company.serve_reviews())
         if self.gmail:
             self.spawn(self.gmail.poll_trigger(self.run_brief))
         self.watch(read_settings().get("watch_folder") or "")
@@ -273,15 +295,18 @@ class Factory:
                        notify=self.gmail.notify if self.gmail else None,
                        scorer=judge_scorer(provider, model), workspace=str(self.dir / "runs"))  # Manager charges scorer tokens
 
-    async def execute(self, s: dict | None, provider, model: str, bp: Blueprint) -> tuple[str, str | None, str, int]:
-        """One Manager run of a blueprint, stored and charged. Returns (output, error, run_id, tokens)."""
+    async def execute(self, s: dict | None, bp: Blueprint) -> tuple[str, str | None, str, int]:
+        """One roster-staffed run of a blueprint (Company.run with the current settings), stored and charged.
+        Returns (output, error, run_id, tokens). The session's `staffed` blueprint carries the employee ids."""
         out, err, run_id, used = "", None, "", 0
-        async for ev in record(self.manager(provider, model).run(bp.brief, bp), self.store):
+        async for ev in record(self.company.run(bp.brief, bp), self.store):
             used += ev.usage.total if ev.usage else 0
             if ev.agent_id == "manager" and ev.type == "run.start":
                 run_id = ev.run_id
                 if s is not None:
                     s["run_id"] = run_id
+            if s is not None and ev.agent_id == "manager" and ev.type == "plan" and "blueprint" in ev.data:
+                s["staffed"] = Blueprint.from_dict(ev.data["blueprint"])
             if s is not None and ev.type == "plan" and ev.name in ("hire", "fire", "replan"):
                 self.log(s, "step", ev.agent_id, f"{ev.name}: {ev.data.get('name') or ev.data.get('role') or ev.data}")
             if ev.agent_id == "manager" and ev.type == "run.end":
@@ -310,7 +335,7 @@ class Factory:
             self.log(s, "info", "memory", f"Vault {self.memory.vault.root} · recall on for every agent")
             self.log(s, "info", "email", "Gmail connected: approvals and alerts by email" if self.gmail
                      else "Gmail not connected: approvals in the UI only")
-            out, err, run_id, _ = await self.execute(s, provider, model, bp)
+            out, err, run_id, _ = await self.execute(s, bp)
             s.update(output=out, error=err)
             self.log(s, "err" if err else "ok", "manager", f"Run {run_id} " + (f"failed: {err}" if err else "finished"))
             s["status"] = "failed" if err else "evaluating"
@@ -367,6 +392,7 @@ class _Lazy:
 
 scheduler_router = make_router(_Lazy("scheduler"))
 fleet_router = make_fleet_router(_Lazy("fleet"))
+company_router = make_company_router(_Lazy("company"))
 SID = Query(None, alias="session", description="session id; default the newest brief")
 
 
@@ -480,8 +506,10 @@ async def blueprint(sid: str | None = SID) -> dict:
 
 @router.get("/team")
 async def team(sid: str | None = SID) -> dict:
+    """The brief's team as staffed from the roster (employee ids once its run starts), plus the company's
+    `org`, `roster` and `hiring_log`."""
     s = session("blueprint", sid=sid)
-    bp = s["blueprint"]
+    bp = s.get("staffed") or s["blueprint"]
     fired = {ev.agent_id for _, ev in factory().store.events(s.get("run_id") or "")
              if ev.type == "plan" and ev.name == "fire"}
     depth: dict[str, int] = {}
@@ -504,7 +532,7 @@ async def team(sid: str | None = SID) -> dict:
               for i, r in enumerate(roots)]
     edges += [{"id": f"c{a.id}", "source": a.id, "target": "manager", "label": "review", "kind": "debate"}
               for a in bp.agents if a.role == "critic"]
-    return {"agents": agents, "edges": edges, "not_hired": []}
+    return {"agents": agents, "edges": edges, "not_hired": [], **factory().company.team_payload()}
 
 
 # --- runs, traces, approvals ------------------------------------------------
