@@ -118,6 +118,9 @@ def test_github_slack_google_mocked(env):
     def handler(req):
         seen.append(req)
         if req.url.host == "api.github.com":
+            if req.url.path.endswith("/issues") and req.method == "GET":
+                return httpx.Response(200, json=[{"number": 1, "url": "a", "html_url": "h", "comments_url": "c",
+                                                  "node_id": "n", "milestone": None, "user": {"login": "o", "avatar_url": "x"}}])
             if req.method == "GET":
                 return httpx.Response(200, json={"encoding": "base64", "content": "aGk="})
             return httpx.Response(201, json={"number": 7, "html_url": "u", "body": "big"})
@@ -132,6 +135,7 @@ def test_github_slack_google_mocked(env):
                       "google": {"client_id": "c", "client_secret": "s", "refresh_token": "r"}}, handler)
     assert call(env, "github_read", path="/repos/o/r/contents/README.md") == "hi"
     assert seen[-1].headers["authorization"] == "Bearer ghp_secret"
+    assert json.loads(call(env, "github_read", path="/repos/o/r/issues")) == [{"number": 1, "html_url": "h", "user": {"login": "o"}}]
     assert "must be an API path" in call(env, "github_read", path="https://evil.test/x")
     assert json.loads(call(env, "github_write", method="POST", path="/repos/o/r/issues", body={"title": "t"}, ok=True))["number"] == 7
     assert "approval" in call(env, "github_write", method="POST", path="/repos/o/r/issues", body={})

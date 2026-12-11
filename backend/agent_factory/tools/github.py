@@ -23,6 +23,16 @@ def _path(p: str) -> str:
     return API + "/" + p.lstrip("/")
 
 
+def _lean(d):
+    """Drop API link fields, node ids and nulls: they are most of GitHub's JSON and useless to an agent."""
+    if isinstance(d, list):
+        return [_lean(x) for x in d]
+    if isinstance(d, dict):
+        return {k: _lean(v) for k, v in d.items() if v is not None and k != "node_id" and k != "url"
+                and not (k.endswith("_url") and k != "html_url")}
+    return d
+
+
 @tool("github_read", "GET a GitHub API path, e.g. /repos/o/r, /repos/o/r/issues?state=open, /repos/o/r/pulls/1/files, "
       "/repos/o/r/contents/README.md (file content is decoded), /search/code?q=...",
       {"path": {"type": "string"}}, NETWORK)
@@ -30,7 +40,7 @@ async def github_read(args, ctx):
     data = (await http("GET", _path(args["path"]), headers=_headers())).json()
     if isinstance(data, dict) and data.get("encoding") == "base64":
         return clip(base64.b64decode(data["content"]).decode("utf-8", "replace"))
-    return clip(json.dumps(data, separators=(",", ":")))
+    return clip(json.dumps(_lean(data), separators=(",", ":")))
 
 
 @tool("github_write", "POST/PATCH/PUT a GitHub API path with a JSON body: create issues/comments/PRs "
