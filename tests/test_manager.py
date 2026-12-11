@@ -155,6 +155,18 @@ def test_fire_and_restaff_by_score(tmp_path):
     assert len(scored) == 2 and all(e.agent_id == "manager" and e.usage.total == 42 for e in scored)
 
 
+def test_raising_scorer_fails_the_case_not_the_run(tmp_path):
+    async def scorer(task, out, criteria):
+        raise RuntimeError("judge down")
+
+    m = Manager(FakeProvider({"team": [{"role": "research", "task": "t"}]}), "m", FakeAgent, scorer=scorer,
+                workspace=str(tmp_path), fire_below=0.0)
+    evs = asyncio.run(collect(m.run("x")))
+    assert evs[-1].type == "run.end" and not evs[-1].data.get("error") and evs[-1].data["output"]
+    assert [e.data["error"] for e in evs if e.name == "score" and e.type == "llm"] == ["judge down"]
+    assert [e.data["score"] for e in evs if e.name == "score" and e.type == "plan"] == [0.0]
+
+
 def test_hire_refused_when_budget_runs_out(tmp_path):
     m = Manager(FakeProvider({"team": [{"role": "research", "task": "t"}], "budget": 100}), "m", FakeAgent,
                 workspace=str(tmp_path))

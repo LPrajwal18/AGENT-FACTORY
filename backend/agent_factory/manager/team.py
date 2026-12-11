@@ -147,7 +147,11 @@ class _Run:
     async def score(self, aid: str, task: str, out: str, criteria: list[str]) -> float:
         """Scorer tokens are charged to the brief like any other manager call."""
         t0 = int(time.time() * 1000)
-        s, usage = await self.m.scorer(task, out, criteria)
+        try:
+            s, usage = await self.m.scorer(task, out, criteria)
+        except Exception as e:  # a broken scorer fails this case, not the finished run
+            self.emit("llm", name="score", data={"agent": aid, "error": str(e) or type(e).__name__})
+            return 0.0
         self.spent += usage.total
         self.emit("llm", name="score", dur_ms=int(time.time() * 1000) - t0, usage=usage, data={"agent": aid})
         return s
