@@ -52,11 +52,16 @@ class Report:
 
 
 def parse_json(text: str) -> Any:
-    m = re.search(r"[\[{].*[\]}]", text, re.S)
-    try:
-        return json.loads(m.group(0)) if m else None
-    except json.JSONDecodeError:
-        return None
+    """Largest JSON object/array in an LLM reply (same as manager.blueprint.parse_json; modules don't share code)."""
+    best, size, dec = None, 0, json.JSONDecoder()
+    for m in re.finditer(r"[\[{]", text):
+        try:
+            v, end = dec.raw_decode(text, m.start())
+        except json.JSONDecodeError:
+            continue
+        if end - m.start() > size:
+            best, size = v, end - m.start()
+    return best
 
 
 def add(u: Usage, v: Usage) -> None:

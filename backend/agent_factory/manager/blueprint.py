@@ -48,12 +48,16 @@ class Blueprint:
 
 
 def parse_json(text: str) -> Any:
-    """First JSON object/array in an LLM reply (tolerates ``` fences and prose); None if absent."""
-    m = re.search(r"[\[{].*[\]}]", text, re.S)
-    try:
-        return json.loads(m.group(0)) if m else None
-    except json.JSONDecodeError:
-        return None
+    """Largest JSON object/array in an LLM reply (tolerates ``` fences, prose and stray brackets); None if absent."""
+    best, size, dec = None, 0, json.JSONDecoder()
+    for m in re.finditer(r"[\[{]", text):
+        try:
+            v, end = dec.raw_decode(text, m.start())
+        except json.JSONDecodeError:
+            continue
+        if end - m.start() > size:
+            best, size = v, end - m.start()
+    return best
 
 
 def hire_spec(role: str, name: str, idx: int, prompt_extra: str = "", token_slice: int = 0) -> AgentSpec:

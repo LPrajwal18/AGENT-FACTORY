@@ -201,6 +201,20 @@ def test_planner_reads_llm_style_plans():
     assert build("b", {"team": [{"role": "data"}], "budget": True}).budget == build("b", None).budget
 
 
+@pytest.mark.parametrize("text,want", [
+    ('Plan: {"team": [{"role": "data"}]} (see [1])', {"team": [{"role": "data"}]}),
+    ('Sure! [note] [1] {"approve": false, "issues": ["x"]}', {"approve": False, "issues": ["x"]}),
+    ('```json\n[{"check": "judge"}]\n```', [{"check": "judge"}]),
+    ('{"a": [1, 2', None),
+    ("no json", None),
+])
+def test_parse_json_finds_the_payload(text, want):
+    from agent_factory.evals.checks import parse_json as eval_parse
+    from agent_factory.manager.blueprint import parse_json
+
+    assert parse_json(text) == want and eval_parse(text) == want
+
+
 @pytest.mark.parametrize("brief,roles", [
     ("Apply for the grant", ["research"]),
     ("Approach our leaders with a formal information pack", ["research"]),
