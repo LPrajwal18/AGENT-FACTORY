@@ -22,15 +22,17 @@ from pydantic import BaseModel
 
 from .. import providers
 from ..budget import Governor
-from ..evals import History, generate, judge_scorer, score
+from ..evals import History, generate, hillclimb, judge_scorer, llm_mutator, score
 from ..interfaces import TraceEvent
-from ..manager import Manager, plan
+from ..manager import Blueprint, Manager, plan
 from ..memory import LocalMemory, purge_traces, redact
 from ..runtime import TraceStore, hirer, record, replay
 from ..scheduler import Gmail, Scheduler, make_router
 from ..tools import default_registry
+from ..tools import base as tools_base
 from ..tools.base import settings as tool_settings
 from ..tools.computer import close_browser
+from ..tools.ingest import INGESTABLE, watch
 
 ROOT = Path(__file__).resolve().parents[3]
 KIND = {"product": "pm"}  # role -> UI agent kind where they differ
@@ -65,6 +67,14 @@ class Metered:
         return await self.inner.embed(texts, **kw)
 
 
+def read_settings() -> dict:
+    path = providers.settings_path()
+    try:
+        return json.loads(path.read_text()) if path.exists() else {}
+    except json.JSONDecodeError:
+        return {}
+
+
 def load_gmail(path: Path) -> Gmail | None:
     """Gmail is optional: without `.local/gmail.json` (or with an incomplete one) the app runs without email."""
     try:
@@ -86,6 +96,8 @@ class Factory:
         self.scheduler = Scheduler(self.run_brief, db)
         self.session: dict[str, Any] | None = None
         self.approvals: dict[str, dict[str, Any]] = {}
+        self.subs: dict[str, set[asyncio.Queue]] = {}  # run_id -> SSE listeners for streamed text
+        self.watcher: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
 
     def emit(self, ev: TraceEvent) -> None:
@@ -104,6 +116,15 @@ class Factory:
         self.spawn(self.purge_daily())
         if self.gmail:
             self.spawn(self.gmail.poll_trigger(self.run_brief))
+        self.watch(read_settings().get("watch_folder") or "")
+
+    def watch(self, folder: str) -> None:
+        """Index a local folder into memory and keep it indexed (setting `watch_folder`); "" stops watching."""
+        if self.watcher:
+            self.watcher.cancel()
+            self.watcher = None
+        if folder and Path(folder).expanduser().is_dir():
+            self.watcher = self.spawn(watch(Path(folder).expanduser(), self.memory))
 
     def stop(self) -> None:
         for t in list(self._tasks):
@@ -135,8 +156,18 @@ class Factory:
 
     def new_session(self, brief: str, source: str) -> dict:
         self.session = {"id": "ses_" + uuid.uuid4().hex[:8], "brief": brief, "source": source, "status": "planning",
-                        "started": now_ms()}
+                        "started": now_ms(), "log": []}
+        self.log(self.session, "info", "factory", f"Brief received from {source}: {brief[:120]}")
         return self.session
+
+    @staticmethod
+    def log(s: dict, level: str, src: str, msg: str) -> None:
+        """Build log line for the Build screen (GET /api/build, streamed by /api/build/events)."""
+        s["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "level": level, "src": src, "msg": msg})
+
+    def on_delta(self, run_id: str, agent_id: str, text: str) -> None:
+        for q in self.subs.get(run_id, ()):
+            q.put_nowait({"run_id": run_id, "agent_id": agent_id, "text": text})
 
     async def run_brief(self, brief: str, source: str) -> dict:
         """Scheduler/email/chat triggers: plan and run without waiting for blueprint approval (full autonomy)."""
@@ -150,36 +181,84 @@ class Factory:
     async def plan(self, s: dict) -> None:
         try:
             provider, model = providers.from_settings()
+            self.log(s, "step", "manager", f"Planning with {provider.id} · {model}")
             bp, _ = await plan(s["brief"], Metered(provider, self.emit, s["id"], "manager"), model)
             s.update(blueprint=bp, status="awaiting approval")
+            self.log(s, "ok", "manager", f"Blueprint bp-{bp.version}: {len(bp.agents)} agents, {len(bp.edges)} handoffs, "
+                                         f"{len(bp.success_criteria)} success criteria, budget {bp.budget:,} tokens")
         except Exception as e:
             s.update(status="failed", error=str(e))
+            self.log(s, "err", "manager", f"Planning failed: {e}")
+
+    def manager(self, provider, model: str) -> Manager:
+        hire = hirer(provider, model, tools=list(self.registry.tools.values()), budget=self.governor,
+                     memory=self.memory, on_delta=self.on_delta)
+        return Manager(provider, model, hire, budget=self.governor, approve=self.approve,
+                       notify=self.gmail.notify if self.gmail else None,
+                       scorer=judge_scorer(provider, model), workspace=str(self.dir / "runs"))  # Manager charges scorer tokens
+
+    async def execute(self, s: dict | None, provider, model: str, bp: Blueprint) -> tuple[str, str | None, str, int]:
+        """One Manager run of a blueprint, stored and charged. Returns (output, error, run_id, tokens)."""
+        out, err, run_id, used = "", None, "", 0
+        async for ev in record(self.manager(provider, model).run(bp.brief, bp), self.store):
+            used += ev.usage.total if ev.usage else 0
+            if ev.agent_id == "manager" and ev.type == "run.start":
+                run_id = ev.run_id
+                if s is not None:
+                    s["run_id"] = run_id
+            if s is not None and ev.type == "plan" and ev.name in ("hire", "fire", "replan"):
+                self.log(s, "step", ev.agent_id, f"{ev.name}: {ev.data.get('name') or ev.data.get('role') or ev.data}")
+            if ev.agent_id == "manager" and ev.type == "run.end":
+                out, err = ev.data.get("output", ""), ev.data.get("error")
+                await close_browser(ev.run_id)  # one browser per run, shared by its agents
+        return out, err, run_id, used
 
     async def run(self, s: dict) -> None:
         bp = s["blueprint"]
         try:
             provider, model = providers.from_settings()
             judged = Metered(provider, self.emit, s["id"], "evals")
-            hire = hirer(provider, model, tools=list(self.registry.tools.values()), budget=self.governor,
-                         memory=self.memory)
-            m = Manager(provider, model, hire, budget=self.governor, approve=self.approve,
-                        notify=self.gmail.notify if self.gmail else None,
-                        scorer=judge_scorer(provider, model), workspace=str(self.dir / "runs"))  # Manager charges scorer tokens
-            async for ev in record(m.run(s["brief"], bp), self.store):
-                if ev.agent_id == "manager" and ev.type == "run.start":
-                    s["run_id"] = ev.run_id
-                if ev.agent_id == "manager" and ev.type == "run.end":
-                    s.update(output=ev.data.get("output", ""), error=ev.data.get("error"))
-                    await close_browser(ev.run_id)  # one browser per run, shared by its agents
-            s["status"] = "failed" if s.get("error") else "evaluating"
+            levels = sorted({t.spec.level for t in self.registry.tools.values()})
+            self.log(s, "info", "tools", f"{len(self.registry.tools)} tools on the permission ladder (levels {levels})")
+            self.log(s, "info", "memory", f"Vault {self.memory.vault.root} · recall on for every agent")
+            self.log(s, "info", "email", "Gmail connected: approvals and alerts by email" if self.gmail
+                     else "Gmail not connected: approvals in the UI only")
+            out, err, run_id, _ = await self.execute(s, provider, model, bp)
+            s.update(output=out, error=err)
+            self.log(s, "err" if err else "ok", "manager", f"Run {run_id} " + (f"failed: {err}" if err else "finished"))
+            s["status"] = "failed" if err else "evaluating"
             cases, _ = await generate(s["brief"], bp.success_criteria, judged, model)
-            rep = await score(cases, s.get("output", ""), workspace=str(self.dir / "runs" / s["run_id"]),
-                              provider=judged, model=model, sql_tool=self.registry.tools.get("sql_query"))
+            sql = self.registry.tools.get("sql_query")
+            ws = str(self.dir / "runs" / run_id)
+            rep = await score(cases, out, workspace=ws, provider=judged, model=model, sql_tool=sql)
             s["report"] = rep
-            s["version"] = self.history.record(s["id"], {"brief": s["brief"], **bp.to_dict()}, rep.score, promote=True)
-            s["status"] = "failed" if s.get("error") else "done"
+            self.log(s, "step", "evals", f"{len(cases)} eval cases · baseline score {rep.score:.2f}")
+            if not err:
+                s["status"] = "improving"
+
+                async def rerun(cfg: dict) -> tuple[str, int]:
+                    try:
+                        o, e, rid, used = await self.execute(None, provider, model, Blueprint.from_dict(cfg))
+                    except Exception as e:  # a mutated config that does not load scores zero, never crashes the loop
+                        self.log(s, "warn", "hillclimb", f"candidate rejected: {e}")
+                        return "", 0
+                    self.log(s, "step", "hillclimb", f"candidate run {rid}" + (f" failed: {e}" if e else ""))
+                    return o, used
+
+                res = await hillclimb(s["id"], bp.to_dict(), rerun, cases, brief_budget=bp.budget, history=self.history,
+                                      mutate=llm_mutator(Metered(provider, self.emit, s["id"], "hillclimb"), model),
+                                      provider=judged, model=model, workspace=ws, baseline=rep, sql_tool=sql)
+                s.update(version=res.version, score=res.score)
+                if res.config != bp.to_dict():
+                    s["blueprint"] = Blueprint.from_dict(res.config)
+                self.log(s, "ok", "hillclimb", f"{res.rounds} rounds, {res.spent:,} tokens, stopped on {res.stop}; "
+                                               f"promoted v{res.version} at {res.score:.2f}")
+            else:
+                s["version"] = self.history.record(s["id"], bp.to_dict(), rep.score, promote=True)
+            s["status"] = "failed" if err else "done"
         except Exception as e:
             s.update(status="failed", error=str(e))
+            self.log(s, "err", "factory", f"Failed: {e}")
             return
         if s.get("output"):  # long-term memory: durable facts from the result, extraction charged to the budget
             self.memory.extractor, self.memory.model = Metered(provider, self.emit, s["id"], "memory"), model
@@ -247,7 +326,7 @@ async def start_brief(body: BriefIn) -> dict:
     f = factory()
     if not body.text.strip():
         raise HTTPException(400, "empty brief")
-    if f.session and f.session["status"] in ("planning", "running", "evaluating"):
+    if f.session and f.session["status"] in ("planning", "running", "evaluating", "improving"):
         raise HTTPException(409, "a brief is already in progress")
     try:
         providers.from_settings()
@@ -374,27 +453,74 @@ async def latest_run() -> dict:
 
 @router.get("/runs/{run_id}/events")
 async def run_events(run_id: str, request: Request, speed: float = 0) -> StreamingResponse:
-    """SSE of TraceEvents: stored events first, then live ones until the run's own run.end.
-    With speed > 0 a finished run replays at that multiple of its original timing."""
+    """SSE: `event: trace` for each TraceEvent (stored ones first, then live, until the run's own run.end) and
+    `event: delta` {run_id, agent_id, text} for model text as it streams (live only, not stored).
+    A session id waits for its run to start. With speed > 0 a finished run replays at that multiple of its timing."""
     f = factory()
-    s = f.session or {}
-    run_id = s.get("run_id", run_id) if run_id == s.get("id") else run_id
+
+    def resolve() -> str | None:
+        s = f.session or {}
+        return s.get("run_id") if run_id == s.get("id") else run_id
 
     def sse(seq: int, ev: TraceEvent) -> str:
         return f"id: {seq}\nevent: trace\ndata: {json.dumps(asdict(ev), default=str)}\n\n"
 
     async def stream():
         if speed > 0:
-            async for ev in replay(f.store, run_id, speed):
+            async for ev in replay(f.store, resolve() or run_id, speed):
                 yield sse(0, ev)
             return
-        seq, owner = 0, None
+        q: asyncio.Queue = asyncio.Queue()
+        rid, seq, owner = None, 0, None
+        try:
+            while not await request.is_disconnected():
+                if rid is None and (rid := resolve()):
+                    f.subs.setdefault(rid, set()).add(q)
+                for seq, ev in f.store.events(rid, seq) if rid else []:
+                    owner = owner or ev.agent_id
+                    yield sse(seq, ev)
+                    if ev.type == "run.end" and ev.agent_id == owner:
+                        return
+                try:
+                    yield f"event: delta\ndata: {json.dumps(await asyncio.wait_for(q.get(), 0.5))}\n\n"
+                    while not q.empty():
+                        yield f"event: delta\ndata: {json.dumps(q.get_nowait())}\n\n"
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            if rid:
+                f.subs.get(rid, set()).discard(q)
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+LADDER = {0: "read", 1: "sandbox write", 2: "network (allowlist)", 3: "external write", 4: "never"}
+
+
+@router.get("/build")
+async def build() -> dict:
+    f, s = factory(), session()
+    tools = sorted(f.registry.tools.values(), key=lambda t: (t.spec.level, t.spec.name))
+    return {"log": s["log"],
+            "ladder": [{"tool": t.spec.name, "level": t.spec.level, "scope": LADDER.get(t.spec.level, ""),
+                        "status": "blocked" if t.spec.level >= 4 else "granted",
+                        "approval": "per call" if t.spec.level == 3 else ("never auto" if t.spec.level >= 4 else "none")}
+                       for t in tools]}
+
+
+@router.get("/build/events")
+async def build_events(request: Request) -> StreamingResponse:
+    """SSE of build-log lines (`event: log`) for the current session until it is done or failed."""
+    s = session()
+
+    async def stream():
+        i = 0
         while not await request.is_disconnected():
-            for seq, ev in f.store.events(run_id, seq):
-                owner = owner or ev.agent_id
-                yield sse(seq, ev)
-                if ev.type == "run.end" and ev.agent_id == owner:
-                    return
+            for line in s["log"][i:]:
+                yield f"event: log\ndata: {json.dumps(line)}\n\n"
+            i = len(s["log"])
+            if s["status"] in ("done", "failed"):
+                return
             await asyncio.sleep(0.5)
 
     return StreamingResponse(stream(), media_type="text/event-stream")
@@ -535,6 +661,17 @@ async def memory() -> dict:
     }
 
 
+def _watched() -> list[dict]:
+    folder = Path(read_settings().get("watch_folder") or "").expanduser()
+    if not str(folder) or str(folder) == "." or not folder.is_dir():
+        return []
+    state_file = tools_base.LOCAL_DIR / "ingest-state.json"
+    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    files = [p for p in sorted(folder.rglob("*")) if p.is_file() and p.suffix.lower() in INGESTABLE][:200]
+    return [{"name": str(p.relative_to(folder)), "kind": p.suffix.lstrip(".").upper(), "size": f"{p.stat().st_size / 1e3:.0f} KB",
+             "chunks": "—", "state": "indexed" if state.get(str(p)) == p.stat().st_mtime else "queued"} for p in files]
+
+
 SAMPLE = "Customer: Ana Souza <ana@example.com>, +55 12 3923-5555.\nOPENAI_API_KEY=sk-proj-51Hx9abcdefghijklmnop"
 
 
@@ -559,7 +696,7 @@ async def data() -> dict:
     return {
         "store": {"engine": "SQLite", "path": str(f.db), "size": _size(f.db), "tables": tables},
         "sources": sources,
-        "watched": [],
+        "watched": _watched(),
         "syncs": [{"source": s.get("name", s.get("tool", "")), "cron": "scheduled", "last": "—", "next": "—",
                    "result": s.get("tool", "")} for s in cfg.get("sync", [])],
         "lancedb": {"path": str(f.memory.root / "vectors"), "size": _size(f.memory.root / "vectors"),

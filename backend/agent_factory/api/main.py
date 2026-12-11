@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -32,6 +33,8 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Agent Factory", version="0.1.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_methods=["*"], allow_headers=["*"],  # Vite dev server or a Windows browser
+                   allow_origins=[f"http://{h}:{p}" for h in ("localhost", "127.0.0.1") for p in (8790, 5173)])
 app.include_router(live.router)  # both before the SPA catch-all below
 app.include_router(live.scheduler_router)
 
@@ -40,6 +43,7 @@ class SettingsIn(BaseModel):
     provider: str
     model: str
     api_key: str | None = None  # None keeps the stored key; "" clears it
+    watch_folder: str | None = None  # None keeps it; "" stops watching
 
 
 def _read_settings() -> dict:
@@ -58,6 +62,7 @@ def _public_settings(raw: dict) -> dict:
         "model": raw.get("model", "claude-sonnet-4-5"),
         "has_key": bool(key),
         "key_hint": f"…{key[-4:]}" if len(key) >= 8 else ("set" if key else ""),
+        "watch_folder": raw.get("watch_folder", ""),
         "stored_at": ".local/settings.json (gitignored)",
     }
 
@@ -83,14 +88,21 @@ def get_settings() -> dict:
 
 
 @app.post("/api/settings")
-def save_settings(body: SettingsIn) -> dict:
+async def save_settings(body: SettingsIn) -> dict:
     if body.provider not in {p["id"] for p in PROVIDERS}:
         raise HTTPException(400, "unknown provider")
+    folder = (body.watch_folder or "").strip()
+    if folder and not Path(folder).expanduser().is_dir():
+        raise HTTPException(400, "watch_folder must be an existing folder on this machine (WSL path)")
     current = _read_settings()
     current["provider"] = body.provider
     current["model"] = body.model
     if body.api_key is not None:
         current["api_key"] = body.api_key.strip()
+    if body.watch_folder is not None:
+        current["watch_folder"] = folder
+        if live._factory:  # running app: (re)start the watcher now
+            live._factory.watch(folder)
     LOCAL_DIR.mkdir(parents=True, exist_ok=True)
     SETTINGS_FILE.write_text(json.dumps(current, indent=2))
     os.chmod(SETTINGS_FILE, 0o600)

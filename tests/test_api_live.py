@@ -23,7 +23,9 @@ class Scripted:
             text = json.dumps([{"check": "contains", "description": "says ok", "args": {"text": ["ok"]}}])
         else:
             text = json.dumps({"approve": True, "issues": [], "score": 9, "reason": "ok"})
-        return ChatResult(text, usage=Usage(100, 20, cost_usd=0.001))
+        if on_text:
+            on_text(text[:10])
+        return ChatResult(text, usage=Usage(100, 20, cached_tokens=40, cost_usd=0.001))
 
     async def embed(self, texts, *, model=None):
         return [[1.0, 0.0] for _ in texts]
@@ -47,9 +49,21 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_FACTORY_LOCAL_DIR", str(tmp_path))
     monkeypatch.setattr(live, "_factory", None)
     monkeypatch.setattr(live.providers, "from_settings", lambda: (Scripted(), "m"))
+    monkeypatch.setattr(main, "LOCAL_DIR", tmp_path)
+    monkeypatch.setattr(main, "SETTINGS_FILE", tmp_path / "settings.json")
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "notes.md").write_text("# Notes\n\nRock is our top genre.")
     with TestClient(main.app) as c:
         f = live.factory()
         f.memory.embed = fake_embed
+        deltas = []
+        f.on_delta = lambda *a: deltas.append(a)
+        assert c.post("/api/settings", json={"provider": "openai", "model": "m", "watch_folder": "/nope"}).status_code == 400
+        assert c.post("/api/settings", json={"provider": "openai", "model": "m",
+                                             "watch_folder": str(inbox)}).json()["watch_folder"] == str(inbox)
+        assert f.watcher is not None
+        assert c.get("/api/data").json()["watched"][0]["name"] == "notes.md"
         assert f.gmail is None  # no Gmail login: the app still runs
         assert "memory_recall" in f.registry.tools
         assert c.get("/api/budget").json()["phase"] in ("build", "normal")
@@ -75,11 +89,17 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert c.get("/api/outputs").json()[0]["title"] == "Final deliverable"
         ev = c.get("/api/evals").json()
         assert ev["iterations"][0]["kept"] and ev["categories"][0]["pass"] == 1
+        assert len(ev["iterations"]) == 4  # baseline + 3 hillclimb rounds without gain (patience 3)
         fleet = c.get("/api/fleet").json()
-        assert fleet["agents"][0]["id"] == sid
-        assert c.post(f"/api/fleet/{sid}/rollback", json={"version": "v1"}).json()["version"] == "v2"
+        assert fleet["agents"][0]["id"] == sid and len(fleet["versions"]) == 4
+        assert c.post(f"/api/fleet/{sid}/rollback", json={"version": "v1"}).json()["version"] == "v5"
         snap = c.get("/api/budget").json()
         assert snap["briefs"][s["run_id"]]["spent"] > 0 and snap["spent"] >= sum(sp["tokens"] for sp in trace["spans"])
+        assert {x["how"] for x in snap["savings"]} >= {"prompt caching"}
+        assert deltas and deltas[0][0] == s["run_id"]
+        build = c.get("/api/build").json()
+        assert any(line["src"] == "hillclimb" for line in build["log"]) and build["ladder"]
+        assert c.get("/api/build/events").text.count("event: log") == len(build["log"])
         data = c.get("/api/data").json()
         assert data["retention"]["traces_count"] > 0 and "sk-proj" not in data["redaction"]["after"]
 
