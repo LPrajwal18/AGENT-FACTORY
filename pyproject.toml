@@ -16,6 +16,8 @@ tools = ["pypdf==7.3.1", "python-docx==1.2.0", "openpyxl==3.1.5", "pillow==13.0.
          "playwright>=1.48", "pyautogui>=0.9.54", "psycopg[binary]>=3.2", "pymysql>=1.1"]
 # install CPU torch first to avoid the CUDA wheels: pip install torch --index-url https://download.pytorch.org/whl/cpu
 memory = ["lancedb==0.42.1", "sentence-transformers==6.3.0"]
+# optional local LLMLingua-2 compression of long tool output (CPU torch, as above)
+compress = ["llmlingua>=0.2.2"]
 
 [build-system]
 requires = ["setuptools>=68"]

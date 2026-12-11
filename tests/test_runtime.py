@@ -49,7 +49,7 @@ def test_loop_tools_ladder_budget_and_replay(tmp_path):
     assert types[0] == "run.start" and types[-1] == "run.end" and evs[-1].data["output"] == "answer: 1"
     assert "plan" in types and "approval.request" in types
     outs = [e.data["output"] for e in evs if e.type == "tool"]
-    assert outs[0].startswith('{"echo"') and "did not approve" in outs[1] and "never" in outs[2] and "unknown" in outs[3]
+    assert outs[0].startswith("{echo:{q:") and "did not approve" in outs[1] and "never" in outs[2] and "unknown" in outs[3]
     assert "Ponytail" in fake.calls[0][0].content  # coding rules loaded into the system prompt
     assert gov.snapshot()["spent"] == sum(e.usage.total for e in evs if e.usage)
     assert store.runs()[0]["status"] == "ok"

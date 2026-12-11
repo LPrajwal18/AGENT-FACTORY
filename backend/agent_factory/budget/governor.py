@@ -28,6 +28,14 @@ CONTEXT_HARD = 100_000  # per-call ceiling, below the key's 128k limit
 THRESHOLDS = (0.5, 0.8, 0.95)
 PACE_SLACK = 0.1  # downshift when spend runs this far ahead of the time elapsed
 
+SAVING_NOTES = {
+    "prompt caching": "cache hits on repeated prompt prefixes",
+    "toon": "compact encoding of JSON tool output",
+    "compaction": "rolling summaries of earlier agent steps",
+    "llmlingua": "local LLMLingua-2 compression of long text",
+    "output cap": "tool output cut to its head and tail",
+}
+
 Alert = dict[str, Any]
 
 
@@ -44,6 +52,7 @@ class Governor:
             CREATE INDEX IF NOT EXISTS budget_usage_run ON budget_usage (run_id, agent_id);
             CREATE TABLE IF NOT EXISTS budget_alerts (key TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS budget_state (key TEXT PRIMARY KEY, value INTEGER);
+            CREATE TABLE IF NOT EXISTS budget_savings (how TEXT PRIMARY KEY, tokens INTEGER);
         """)
 
     # --- owner settings -------------------------------------------------
@@ -98,7 +107,19 @@ class Governor:
                 return BudgetDecision(False, 0, reason, p["downshift"])
         return BudgetDecision(True, CONTEXT_TARGET // 2 if p["downshift"] else CONTEXT_TARGET, "", p["downshift"])
 
+    def _save(self, event: TraceEvent) -> None:
+        """Tokens kept out of prompts, by technique: event.data["saved"] plus prompt-cache hits."""
+        saved = dict(event.data.get("saved") or {})
+        if event.usage and event.usage.cached_tokens:
+            saved["prompt caching"] = event.usage.cached_tokens
+        with self._lock, self._db:
+            for how, n in saved.items():
+                if n > 0:
+                    self._db.execute("INSERT INTO budget_savings VALUES (?, ?) ON CONFLICT(how) DO UPDATE "
+                                     "SET tokens = tokens + excluded.tokens", (how, int(n)))
+
     def record(self, event: TraceEvent) -> None:
+        self._save(event)
         if not event.usage or not event.usage.total:
             return
         now = self.now()
@@ -127,6 +148,8 @@ class Governor:
         with self._lock:
             p = self._plan()
             briefs = {r: {"budget": b, "spent": self._spent("run_id = ?", r), "slices": s} for r, (b, s) in self.briefs.items()}
+            savings = [{"how": h, "saved": n, "note": SAVING_NOTES.get(h, "")} for h, n in
+                       self._db.execute("SELECT how, tokens FROM budget_savings ORDER BY tokens DESC")]
         return {**p, "cap": CAP, "build_pool": BUILD_POOL, "build_ends": "2026-12-18", "reserve": RESERVE,
                 "remaining": p["limit"] - p["spent"], "context_target": CONTEXT_TARGET, "context_hard": CONTEXT_HARD,
-                "briefs": briefs, "alerts": self.alerts[-20:]}
+                "briefs": briefs, "alerts": self.alerts[-20:], "savings": savings}

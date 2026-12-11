@@ -16,10 +16,11 @@ from typing import AsyncIterator, Callable
 from ..interfaces import (Agent, AgentSpec, BudgetDecision, BudgetGovernor, ChatResult, Message, MemoryStore,
                           Provider, RunContext, Tool, ToolCall, TraceEvent)
 
+from .compress import compact_output, lingua
+
 ROOT = Path(__file__).resolve().parents[3]
 CONTEXT_TARGET = 32_000  # used when no governor is attached
 CONTEXT_HARD = 100_000
-TOOL_OUTPUT_CHARS = 12_000
 KEEP_TAIL = 4  # recent messages kept verbatim when compacting
 PLANNING = ("Work step by step. On your first turn, state a short numbered plan, then act. Use tools when they help. "
             "When done, reply with the final result and no tool calls.")
@@ -32,18 +33,6 @@ def now_ms() -> int:
 def estimate(messages: list[Message]) -> int:
     # shortcut: ~4 chars per token; swap in the vendor tokenizer if ceilings get tight
     return sum(len(m.content) + sum(len(json.dumps(c.args)) for c in m.tool_calls) for m in messages) // 4
-
-
-def compact_output(out: str) -> str:
-    """Minify JSON tool output and cap its size, keeping head and tail."""
-    try:
-        out = json.dumps(json.loads(out), separators=(",", ":"), ensure_ascii=False)
-    except (ValueError, TypeError):
-        pass
-    if len(out) <= TOOL_OUTPUT_CHARS:
-        return out
-    half = TOOL_OUTPUT_CHARS // 2
-    return f"{out[:half]}\n…[{len(out) - TOOL_OUTPUT_CHARS} chars cut]…\n{out[-half:]}"
 
 
 def fit(messages: list[Message], limit: int) -> list[Message]:
@@ -60,15 +49,16 @@ class LLMAgent:
     def __init__(self, spec: AgentSpec, provider: Provider, model: str, *, tools: dict[str, Tool] | None = None,
                  budget: BudgetGovernor | None = None, memory: MemoryStore | None = None, max_steps: int = 20,
                  retries: int = 2, backoff: float = 1.0, max_tokens: int = 4096,
-                 on_text: Callable[[str], None] | None = None):
+                 on_delta: Callable[[str, str, str], None] | None = None):
+        """on_delta(run_id, agent_id, text) gets streamed model text as it arrives (not stored in the trace)."""
         self.spec, self.provider, self.model = spec, provider, model
         self.tools, self.budget, self.memory = tools or {}, budget, memory
         self.max_steps, self.retries, self.backoff, self.max_tokens = max_steps, retries, backoff, max_tokens
-        self.on_text = on_text
+        self.on_delta = on_delta
 
     def _ev(self, ctx: RunContext, type, t0: int | None = None, **kw) -> TraceEvent:
         ev = TraceEvent(ctx.run_id, type, self.spec.id, now_ms(), dur_ms=now_ms() - t0 if t0 else 0, **kw)
-        if self.budget and ev.usage:
+        if self.budget and (ev.usage or ev.data.get("saved")):
             self.budget.record(ev)
         return ev
 
@@ -112,14 +102,17 @@ class LLMAgent:
             if estimate(msgs) > limit:
                 before, tc = estimate(msgs), now_ms()
                 msgs, usage = await self._compact(msgs, limit)
-                yield self._ev(ctx, "compact", tc, usage=usage, data={"before": before, "after": estimate(msgs)})
+                after = estimate(msgs)
+                yield self._ev(ctx, "compact", tc, usage=usage, data={"before": before, "after": after,
+                               "saved": {"compaction": max(0, before - after - (usage.output_tokens if usage else 0))}})
 
             res = None
+            on_text = (lambda t: self.on_delta(ctx.run_id, self.spec.id, t)) if self.on_delta else None
             for attempt in range(self.retries + 1):
                 tc = now_ms()
                 try:
                     res = await self.provider.chat(msgs, model=self.model, tools=specs, max_tokens=self.max_tokens,
-                                                   on_text=self.on_text)
+                                                   on_text=on_text)
                     break
                 except Exception as e:
                     err = str(e) or type(e).__name__
@@ -163,8 +156,10 @@ class LLMAgent:
                 out = str(await tool.run(call.args, ctx))
             except Exception as e:
                 out = f"error: {e or type(e).__name__}"
-        yield self._ev(ctx, "tool", t0, name=call.name,
-                       data={"args": call.args, "output": compact_output(out), "level": tool.spec.level if tool else None})
+        out, saved = await lingua(out)
+        out, more = compact_output(out)
+        yield self._ev(ctx, "tool", t0, name=call.name, data={"args": call.args, "output": out, "saved": saved | more,
+                                                              "level": tool.spec.level if tool else None})
 
     def _check(self, ctx: RunContext, msgs: list[Message]) -> BudgetDecision:
         if not self.budget:
