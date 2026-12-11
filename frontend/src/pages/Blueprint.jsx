@@ -4,12 +4,23 @@ import { useSession, PageHead, Card, Icon, NextBtn, Pill, AgentChip, toast, post
 const TRIGGER_ICON = { chat: 'chat', webhook: 'hook', schedule: 'clock', email: 'mail' }
 
 export default function Blueprint() {
-  const { blueprint: b, budget, current } = useSession()
+  const { blueprint: b, budget, current, live } = useSession()
   const [clicked, setApproved] = useState(false)
   const approved = clicked || (current && current.status !== 'awaiting approval')
   const [off, setOff] = useState({})
   const triggers = b.triggers.map((t, i) => ({ ...t, enabled: off[i] === undefined ? t.enabled : !off[i] }))
   const setTriggers = (next) => setOff(Object.fromEntries(next.map((t, i) => [i, !t.enabled])))
+  // never offer to approve the demo blueprint while a live server is up (it may still be loading or planning)
+  const canApprove = live.blueprint || !Object.keys(live).length
+
+  if (current?.status === 'planning') {
+    return (
+      <>
+        <PageHead title="Blueprint" desc="The Manager is planning the team for your brief. It appears here for review when ready." />
+        <div className="empty-hint small">Planning… roles, tasks, tools, permissions and success criteria come next.</div>
+      </>
+    )
+  }
 
   return (
     <>
@@ -17,7 +28,7 @@ export default function Blueprint() {
         <button className="btn"><Icon name="file" size={13} />View as YAML</button>
         {approved
           ? <NextBtn to="build" label="Go to build" />
-          : <button className="btn primary" onClick={async () => {
+          : canApprove && <button className="btn primary" onClick={async () => {
               const r = await post('/api/blueprint/approve')
               if (r?.error) return toast(r.error)
               setApproved(true); toast(`Blueprint ${b.version} approved${r ? '' : ' (mock)'} · team is running`)
