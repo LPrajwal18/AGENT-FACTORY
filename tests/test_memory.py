@@ -146,3 +146,27 @@ def test_purge_traces(tmp_path):
         assert c.execute("select x from events").fetchall() == [("new",)]
         assert c.execute("select count(*) from settings").fetchone() == (1,)
     assert [p.name for p in shots.iterdir()] == ["new.png"]
+
+
+def test_each_embedding_space_has_its_own_table(tmp_path):
+    class Switch:
+        space = ""
+
+        async def __call__(self, texts):
+            vecs = await bow_embed(texts)
+            return [v + [0.0] * 16 for v in vecs] if self.space else vecs  # provider vectors have another width
+
+    emb = Switch()
+    m = LocalMemory(tmp_path, emb)
+
+    async def go():
+        await m.add("local fact about llamas", source="/a.md#")
+        emb.space = "openai"
+        await m.add("provider fact about alpacas", source="/b.md#")
+        provider_hits = await m.recall("fact", k=10)
+        emb.space = ""
+        return provider_hits, await m.recall("fact", k=10)
+
+    provider_hits, local_hits = asyncio.run(go())
+    assert [h.text for h in provider_hits] == ["provider fact about alpacas"]
+    assert [h.text for h in local_hits] == ["local fact about llamas"]

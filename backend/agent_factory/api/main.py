@@ -10,6 +10,7 @@ import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from ..providers import OPENAI_COMPAT
 from . import live
 from .guard import LOOPBACK, Guard, default_gateway, lan_token
 from .mock_session import PROVIDERS, SESSION
@@ -54,6 +56,7 @@ class SettingsIn(BaseModel):
     model: str
     api_key: str | None = None  # None keeps the stored key; "" clears it
     watch_folder: str | None = None  # None keeps it; "" stops watching
+    embeddings: Literal["local", "provider"] | None = None  # None keeps it
 
 
 def _read_settings() -> dict:
@@ -73,6 +76,7 @@ def _public_settings(raw: dict) -> dict:
         "has_key": bool(key),
         "key_hint": f"…{key[-4:]}" if len(key) >= 8 else ("set" if key else ""),
         "watch_folder": raw.get("watch_folder", ""),
+        "embeddings": raw.get("embeddings", "local"),
         "stored_at": ".local/settings.json (gitignored)",
     }
 
@@ -104,8 +108,12 @@ async def save_settings(body: SettingsIn) -> dict:
     folder = (body.watch_folder or "").strip()
     if folder and not Path(folder).expanduser().is_dir():
         raise HTTPException(400, "watch_folder must be an existing folder on this machine (WSL path)")
+    if body.embeddings == "provider" and not OPENAI_COMPAT.get(body.provider, (None,) * 3)[2]:
+        raise HTTPException(400, f"{body.provider} has no embeddings API; keep local embeddings")
     current = _read_settings()
     current["provider"] = body.provider
+    if body.embeddings:
+        current["embeddings"] = body.embeddings
     current["model"] = body.model
     if body.api_key is not None:
         current["api_key"] = body.api_key.strip()

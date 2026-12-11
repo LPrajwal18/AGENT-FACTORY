@@ -77,20 +77,23 @@ class LocalMemory:
         self.vault = Vault(self.root / "vault")
         self.embed = embed or local_embedder()
         self.extractor, self.model, self.on_usage = extractor, model, on_usage
-        self._table = None
+        self._tables = {}
 
     def _tbl(self, dim: int | None = None):
-        if self._table is None:
+        """One table per embedding space (`embed.space`, default local): vectors from different embedders don't mix."""
+        space = getattr(self.embed, "space", "")
+        name = f"memories-{space}" if space else "memories"
+        if name not in self._tables:
             import lancedb
             import pyarrow as pa
             db = lancedb.connect(self.root / "vectors")
-            if "memories" in db.list_tables().tables:
-                self._table = db.open_table("memories")
+            if name in db.list_tables().tables:
+                self._tables[name] = db.open_table(name)
             elif dim:
                 schema = pa.schema([("id", pa.string()), ("text", pa.string()), ("agent_id", pa.string()),
                                     ("source", pa.string()), ("ts", pa.int64()), ("vector", pa.list_(pa.float32(), dim))])
-                self._table = db.create_table("memories", schema=schema)
-        return self._table
+                self._tables[name] = db.create_table(name, schema=schema)
+        return self._tables.get(name)
 
     async def _facts(self, text: str) -> list[str]:
         if not self.extractor:

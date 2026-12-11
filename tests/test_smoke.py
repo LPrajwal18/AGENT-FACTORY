@@ -17,6 +17,9 @@ def test_api_and_settings_roundtrip(tmp_path, monkeypatch):
     r = c.post("/api/settings", json={"provider": "openai", "model": "gpt-5", "api_key": "sk-test-12345678"}).json()
     assert r["has_key"] and r["key_hint"] == "…5678" and "sk-test" not in str(r)
     assert c.post("/api/settings", json={"provider": "nope", "model": "x"}).status_code == 400
+    assert c.get("/api/settings").json()["embeddings"] == "local"
+    assert c.post("/api/settings", json={"provider": "openai", "model": "gpt-5", "embeddings": "provider"}).json()["embeddings"] == "provider"
+    assert c.post("/api/settings", json={"provider": "anthropic", "model": "m", "embeddings": "provider"}).status_code == 400
 
 
 def test_interfaces_import():

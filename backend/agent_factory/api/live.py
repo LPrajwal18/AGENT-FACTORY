@@ -31,7 +31,7 @@ from ..interfaces import TraceEvent
 from ..manager import ROLES, TEMPLATES, Blueprint, Manager, plan, template
 from ..manager.blueprint import hire_spec
 from ..manager.roles import role_of
-from ..memory import LocalMemory, purge_traces, redact
+from ..memory import LocalMemory, local_embedder, purge_traces, redact
 from ..runtime import TraceStore, hirer, record, replay
 from ..scheduler import Gmail, Scheduler, make_router
 from ..tools import default_registry, sync
@@ -97,6 +97,23 @@ def load_gmail(path: Path) -> Gmail | None:
         return None
 
 
+class SettingsEmbedder:
+    """Embeddings chosen in Settings: local bge-small (default) or the saved provider's embeddings API."""
+
+    def __init__(self):
+        self.local = local_embedder()
+
+    @property
+    def space(self) -> str:
+        s = read_settings()
+        return s.get("provider", "anthropic") if s.get("embeddings") == "provider" else ""
+
+    async def __call__(self, texts: list[str]) -> list[list[float]]:
+        if not self.space:
+            return await self.local(texts)
+        return await providers.from_settings()[0].embed(texts)
+
+
 class CurrentManager:
     """The Manager the Company holds: rebuilt per call from the current model settings. Retrain calls are metered
     under a per-day `company-<date>` brief."""
@@ -135,7 +152,7 @@ class Factory:
         local_dir.mkdir(parents=True, exist_ok=True)
         self.db = db = local_dir / "factory.db"
         self.dir, self.store, self.governor, self.history = local_dir, TraceStore(db), Governor(db), History(db)
-        self.memory = LocalMemory(local_dir / "memory")
+        self.memory = LocalMemory(local_dir / "memory", SettingsEmbedder())
         self.registry = default_registry(self.memory)
         self.gmail = load_gmail(local_dir / "gmail.json")
         if self.gmail:
@@ -820,6 +837,7 @@ async def data() -> dict:
     f = factory()
     cfg = tool_settings()
     try:
+        space = getattr(f.memory.embed, "space", "")
         tbl = f.memory._tbl()  # shortcut: LocalMemory has no public stats; add one if more fields are needed
         rows = tbl.count_rows() if tbl is not None else 0
     except Exception:
@@ -840,8 +858,10 @@ async def data() -> dict:
         "syncs": [{"source": s.get("name", s.get("tool", "")), "cron": "scheduled", "last": "—", "next": "—",
                    "result": s.get("tool", "")} for s in cfg.get("sync", [])],
         "lancedb": {"path": str(f.memory.root / "vectors"), "size": _size(f.memory.root / "vectors"),
-                    "embedder": "bge-small-en-v1.5 · local · 384 d", "alt": "switchable to provider embeddings",
-                    "tables": [{"name": "memories", "rows": rows, "updated": "—"}], "p50_ms": 0, "p95_ms": 0},
+                    "embedder": f"{space} embeddings API" if space else "bge-small-en-v1.5 · local · 384 d",
+                    "alt": "switch in Settings → Embeddings",
+                    "tables": [{"name": f"memories-{space}" if space else "memories", "rows": rows, "updated": "—"}],
+                    "p50_ms": 0, "p95_ms": 0},
         "redaction": {"engine": "memory.redact (regex PII + secrets)", "before": SAMPLE, "after": redact(SAMPLE),
                       "stats": [], "note": "Redaction runs before any text is stored in memory."},
         "retention": {"traces_days": 90, "traces_count": traces,

@@ -29,7 +29,7 @@ Actions (UI calls these when they exist, otherwise shows a mock toast):
 | Roll back a version | `POST /api/fleet/{team}/rollback {"version": str}` |
 | Live trace stream | `GET /api/runs/{run_id}/events` (SSE of `TraceEvent`) |
 
-Already live: `GET /api/health`, `GET /api/providers`, `GET|POST /api/settings`.
+Already live: `GET /api/health`, `GET /api/providers`, `GET|POST /api/settings`. Settings body: `{provider, model, api_key?, watch_folder?, embeddings?: "local"|"provider"}`.
 
 Router routes. "Local" routes answer 403 unless the request comes from this machine.
 

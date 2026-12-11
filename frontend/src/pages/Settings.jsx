@@ -97,11 +97,12 @@ export default function Settings() {
   const [model, setModel] = useState('')
   const [key, setKey] = useState('')
   const [folder, setFolder] = useState('')
+  const [emb, setEmb] = useState('local')
   const [error, setError] = useState('')
 
   useEffect(() => {
     Promise.all([fetch('/api/providers').then((r) => r.json()), fetch('/api/settings').then((r) => r.json())]).then(([p, s]) => {
-      setProviders(p); setSaved(s); setProvider(s.provider); setModel(s.model); setFolder(s.watch_folder || '')
+      setProviders(p); setSaved(s); setProvider(s.provider); setModel(s.model); setFolder(s.watch_folder || ''); setEmb(s.embeddings || 'local')
     })
   }, [])
 
@@ -109,7 +110,7 @@ export default function Settings() {
   const pick = (p) => { setProvider(p.id); setModel(p.models[0]) }
 
   const save = async () => {
-    const r = await post('/api/settings', { provider, model, api_key: key || null, watch_folder: folder.trim() })
+    const r = await post('/api/settings', { provider, model, api_key: key || null, watch_folder: folder.trim(), embeddings: emb })
     if (!r || r.error) {
       setError(r?.error || 'Could not reach the server')
       return toast('Could not save settings')
@@ -146,6 +147,12 @@ export default function Settings() {
                 <input className="input mono" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)}
                   placeholder={saved?.has_key ? `stored ${saved.key_hint} · leave blank to keep` : 'paste key'} />
               </label>
+              <label className="field">Embeddings (memory search)
+                <select className="select" value={emb} onChange={(e) => { setEmb(e.target.value); setError('') }}>
+                  <option value="local">bge-small-en-v1.5 · local, free</option>
+                  <option value="provider">{current?.name || 'Provider'} embeddings API</option>
+                </select>
+              </label>
             </div>
             <div className="row muted xs" style={{ marginTop: 10 }}>
               <Icon name="lock" size={12} />Saved to <span className="mono">{saved?.stored_at || '.local/settings.json'}</span>. Never logged, never sent to chat or prompts.
@@ -169,7 +176,7 @@ export default function Settings() {
           <Card title="Workspace defaults">
             <div className="kv small">
               <span className="k">Execution</span><span>Local processes (no Docker)</span>
-              <span className="k">Embeddings</span><span>bge-small-en-v1.5 (local)</span>
+              <span className="k">Embeddings</span><span>{saved?.embeddings === 'provider' ? `${saved.provider} embeddings API` : 'bge-small-en-v1.5 (local)'}</span>
               <span className="k">Alerts</span><span>Email via Gmail (Google login)</span>
               <span className="k">Approvals</span><span>Email + in-app</span>
               <span className="k">Coding rules</span><span>Ponytail (MIT)</span>
