@@ -1,0 +1,179 @@
+"""Eval cases and the real checks behind them: tests pass, SQL result matches, links work, text present, LLM judge."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import shlex
+import sqlite3
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from agent_factory.interfaces import Message, Provider, Usage
+
+CHECKS = ("judge", "contains", "tests", "sql", "links")
+TEST_RUNNERS = {"pytest", "npm", "pnpm", "yarn", "node", "go", "cargo"}
+
+CASE_PROMPT = """Write eval cases for the deliverable of this brief. Prefer real checks over judgement.
+Check types:
+- "tests": {"cmd": "pytest -q"} run in the workspace, passes on exit code 0 (runners: pytest, npm, node, go, cargo)
+- "sql": {"db": "<sqlite path>", "query": "<select>", "expected": [[row values]]}
+- "links": {"urls": [...]} (empty list = every link in the output) must answer HTTP < 400
+- "contains": {"text": ["must appear", ...]}
+- "judge": {} an LLM grades the output against the description
+Reply with JSON only: [{"check": "<type>", "description": "<what is checked>", "args": {...}}]. At most 8 cases."""
+
+
+@dataclass
+class Case:
+    check: str
+    description: str
+    args: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Result:
+    case: Case
+    score: float  # 0..1
+    detail: str = ""
+
+
+@dataclass
+class Report:
+    score: float
+    results: list[Result]
+    usage: Usage = field(default_factory=Usage)
+
+    def failures(self) -> list[str]:
+        return [f"{r.case.check}: {r.case.description} ({r.detail})" for r in self.results if r.score < 1]
+
+
+def parse_json(text: str) -> Any:
+    m = re.search(r"[\[{].*[\]}]", text, re.S)
+    try:
+        return json.loads(m.group(0)) if m else None
+    except json.JSONDecodeError:
+        return None
+
+
+def add(u: Usage, v: Usage) -> None:
+    u.input_tokens += v.input_tokens
+    u.output_tokens += v.output_tokens
+    u.cached_tokens += v.cached_tokens
+    u.cost_usd += v.cost_usd
+
+
+async def generate(brief: str, criteria: list[str], provider: Provider, model: str) -> tuple[list[Case], Usage]:
+    """Cases from the brief and success criteria; every criterion also gets a judge case so none goes unchecked."""
+    res = await provider.chat([Message("system", CASE_PROMPT), Message(
+        "user", f"Brief: {brief}\nSuccess criteria:\n" + "\n".join(f"- {c}" for c in criteria))],
+        model=model, max_tokens=1500)
+    raw = parse_json(res.text)
+    cases = [Case(c["check"], str(c.get("description", "")), c.get("args") if isinstance(c.get("args"), dict) else {})
+             for c in (raw if isinstance(raw, list) else []) if isinstance(c, dict) and c.get("check") in CHECKS]
+    return cases[:8] + [Case("judge", c) for c in criteria], res.usage
+
+
+def _runner_ok(argv: list[str]) -> bool:
+    if not argv:
+        return False
+    exe = Path(argv[0]).name
+    return exe in TEST_RUNNERS or (exe.startswith("python") and argv[1:3] in (["-m", "pytest"], ["-m", "unittest"]))
+
+
+async def check_tests(args: dict, workspace: str) -> tuple[float, str]:
+    argv = shlex.split(str(args.get("cmd", "pytest -q")))
+    if not _runner_ok(argv):  # cases come from an LLM: only known test runners, never an arbitrary shell
+        return 0.0, f"refused command {argv[:1]}"
+    p = await asyncio.create_subprocess_exec(*argv, cwd=workspace, stdout=asyncio.subprocess.PIPE,
+                                             stderr=asyncio.subprocess.STDOUT)
+    try:
+        out, _ = await asyncio.wait_for(p.communicate(), timeout=float(args.get("timeout", 600)))
+    except asyncio.TimeoutError:
+        p.kill()
+        return 0.0, "timed out"
+    return float(p.returncode == 0), out.decode(errors="replace")[-400:]
+
+
+def check_sql(args: dict, workspace: str) -> tuple[float, str]:
+    # shortcut: SQLite files only, upgrade by taking a read-only connection from tools/ for other databases
+    path = Path(workspace, args["db"]) if not Path(args["db"]).is_absolute() else Path(args["db"])
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        rows = [list(r) for r in con.execute(args["query"]).fetchall()]
+    finally:
+        con.close()
+    return float(rows == args.get("expected")), f"got {rows[:5]}"
+
+
+def _url_ok(url: str) -> bool:
+    for method in ("HEAD", "GET"):  # some servers reject HEAD
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method=method,
+                                                               headers={"User-Agent": "agent-factory-evals"}),
+                                        timeout=10) as r:
+                return r.status < 400
+        except Exception:
+            continue
+    return False
+
+
+async def check_links(args: dict, output: str) -> tuple[float, str]:
+    urls = [u for u in (args.get("urls") or re.findall(r"https?://[^\s)\]>\"']+", output)) if u.startswith("http")]
+    if not urls:
+        return 0.0, "no links"
+    ok = await asyncio.gather(*(asyncio.to_thread(_url_ok, u) for u in urls))
+    return sum(ok) / len(urls), "broken: " + ", ".join(u for u, g in zip(urls, ok) if not g)
+
+
+async def judge(description: str, output: str, provider: Provider, model: str) -> tuple[float, str, Usage]:
+    res = await provider.chat([Message("system", "Grade the output against the criterion. Reply with JSON only: "
+                                       '{"score": <0-10>, "reason": "<one line>"}'),
+                               Message("user", f"Criterion: {description}\n\nOutput:\n{output[-20000:]}")],
+                              model=model, max_tokens=200)
+    v = parse_json(res.text)
+    score = v.get("score") if isinstance(v, dict) else None
+    if not isinstance(score, (int, float)):
+        return 0.0, "unparseable judge reply", res.usage
+    return max(0.0, min(1.0, score / 10)), str(v.get("reason", "")), res.usage
+
+
+async def score(cases: list[Case], output: str, *, workspace: str = ".", provider: Provider | None = None,
+                model: str = "") -> Report:
+    usage = Usage()
+
+    async def one(c: Case) -> Result:
+        try:
+            if c.check == "tests":
+                return Result(c, *await check_tests(c.args, workspace))
+            if c.check == "sql":
+                return Result(c, *await asyncio.to_thread(check_sql, c.args, workspace))
+            if c.check == "links":
+                return Result(c, *await check_links(c.args, output))
+            if c.check == "contains":
+                want = [t for t in c.args.get("text") or [] if t]
+                found = [t for t in want if t.lower() in output.lower()]
+                return Result(c, len(found) / len(want) if want else 0.0, f"missing {set(want) - set(found)}")
+            if provider is None:
+                return Result(c, 0.0, "no judge provider")
+            s, why, u = await judge(c.description, output, provider, model)
+            add(usage, u)
+            return Result(c, s, why)
+        except Exception as e:
+            return Result(c, 0.0, f"{type(e).__name__}: {e}")
+
+    results = list(await asyncio.gather(*(one(c) for c in cases)))
+    return Report(sum(r.score for r in results) / len(results) if results else 0.0, results, usage)
+
+
+def judge_scorer(provider: Provider, model: str):
+    """Adapter for Manager(scorer=...): grades one agent's output against the brief's success criteria."""
+
+    async def scorer(task: str, output: str, criteria: list[str]) -> float:
+        return (await score([Case("judge", f"{task}\nCriteria: {'; '.join(criteria)}")], output,
+                            provider=provider, model=model)).score
+
+    return scorer
