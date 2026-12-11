@@ -42,6 +42,7 @@ app.include_router(live.router)  # all before the SPA catch-all below
 app.include_router(live.scheduler_router)
 app.include_router(live.fleet_router)
 app.include_router(live.company_router)
+app.include_router(live.connect_router)
 
 
 class SettingsIn(BaseModel):

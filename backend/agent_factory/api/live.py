@@ -32,7 +32,8 @@ from ..manager import TEMPLATES, Blueprint, Manager, plan, template
 from ..memory import LocalMemory, purge_traces, redact
 from ..runtime import TraceStore, hirer, record, replay
 from ..scheduler import Gmail, Scheduler, make_router
-from ..tools import default_registry
+from ..tools import default_registry, sync
+from ..tools.connect import make_connect_router
 from ..tools import base as tools_base
 from ..tools.base import settings as tool_settings
 from ..tools.computer import close_browser
@@ -166,6 +167,7 @@ class Factory:
         self.spawn(self.scheduler.serve())
         self.spawn(self.purge_daily())
         self.spawn(self.company.serve_reviews())
+        self.spawn(sync.serve(self.memory))
         if self.gmail:
             self.spawn(self.gmail.poll_trigger(self.run_brief))
         self.watch(read_settings().get("watch_folder") or "")
@@ -393,6 +395,7 @@ class _Lazy:
 scheduler_router = make_router(_Lazy("scheduler"))
 fleet_router = make_fleet_router(_Lazy("fleet"))
 company_router = make_company_router(_Lazy("company"))
+connect_router = make_connect_router(_Lazy("memory"))
 SID = Query(None, alias="session", description="session id; default the newest brief")
 
 

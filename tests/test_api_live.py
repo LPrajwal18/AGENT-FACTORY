@@ -87,6 +87,7 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert {e["id"] for e in c.get("/api/team/roster").json()} == roster
         assert all(e["runs"] >= 1 for e in team["roster"])
         assert c.post("/api/team/review").status_code == 403  # company router mounted; local-only
+        assert c.post("/api/connectors/github", json={"token": "x"}).status_code == 403  # connect router mounted
 
         trace = c.get("/api/runs/latest").json()
         assert trace["run_id"] == s["run_id"] and trace["totals"]["tokens"] > 0 and trace["approval"] is None

@@ -135,16 +135,16 @@ def make_connect_router(store: MemoryStore | None = None) -> APIRouter:
         """Step 3: Google redirects back; the refresh token is stored and the browser returns to Settings."""
         local(req)
         if time.time() - _oauth_states.pop(state, 0) > 600:
-            return RedirectResponse("/settings?connect_error=google_state")
+            return RedirectResponse("/?connect_error=google_state#/settings")
         if error or not code:
-            return RedirectResponse(f"/settings?connect_error=google_{error or 'no_code'}")
+            return RedirectResponse(f"/?connect_error=google_{error or 'no_code'}#/settings")
         try:
             save_section("google", {"refresh_token": await google.exchange_code(code, callback_uri(req))})
             google._token.clear()
             save_section("google", {"account": await _google_account(), "connected_at": time.strftime("%Y-%m-%d %H:%M")})
         except Exception:
-            return RedirectResponse("/settings?connect_error=google_exchange")
-        return RedirectResponse("/settings?connected=google")
+            return RedirectResponse("/?connect_error=google_exchange#/settings")
+        return RedirectResponse("/?connected=google#/settings")
 
     @r.delete("/{cid}")
     async def disconnect(req: Request, cid: str):

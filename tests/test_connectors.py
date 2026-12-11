@@ -111,7 +111,7 @@ def test_connect_router(env, monkeypatch):
     state = httpx.URL(loc).params["state"]
     assert loc.startswith("https://accounts.google.com/") and "access_type=offline" in loc
     assert "google_state" in client.get("/api/connectors/google/callback?code=c&state=forged").headers["location"]
-    assert client.get(f"/api/connectors/google/callback?code=c&state={state}").headers["location"] == "/settings?connected=google"
+    assert client.get(f"/api/connectors/google/callback?code=c&state={state}").headers["location"] == "/?connected=google#/settings"
     listing = client.get("/api/connectors")
     g = next(c for c in listing.json()["connectors"] if c["id"] == "google")
     assert g["connected"] and g["account"] == "ann@x.test" and "r1" not in listing.text
