@@ -117,6 +117,28 @@ def test_retry_then_replan_then_email(tmp_path):
     assert [e.name for e in evs if e.name == "replan"] and evs[-1].data["error"] and len(sent) == 1
 
 
+def test_failed_teammate_cancels_the_rest_of_its_wave(tmp_path):
+    finished = []
+
+    class Slow(FakeAgent):
+        async def run(self, task, ctx):
+            await asyncio.sleep(1)
+            finished.append(self.spec.id)
+            yield TraceEvent(ctx.run_id, "run.end", self.spec.id, 0, data={"output": "late"})
+
+    plan = {"team": [{"role": "research", "task": "t"}, {"role": "designer", "task": "t"}]}
+    m = Manager(FakeProvider(plan), "m", lambda s: Slow(s) if s.role == "designer" else FakeAgent(s, fail=9),
+                workspace=str(tmp_path), retries=0)
+
+    async def go():
+        evs = await collect(m.run("x"))
+        await asyncio.sleep(1.2)
+        return evs
+
+    evs = asyncio.run(go())
+    assert evs[-1].data["error"] and finished == []
+
+
 def test_fire_and_restaff_by_score(tmp_path):
     async def scorer(task, out, criteria):
         s = 0.2 if not hasattr(scorer, "seen") and not setattr(scorer, "seen", 1) else 0.9

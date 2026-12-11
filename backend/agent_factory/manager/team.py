@@ -160,8 +160,14 @@ class _Run:
             self.check("manager", 0)
             wave = wave[:DOWNSHIFT_PARALLEL] if self.downshift else wave
             self.emit("parallel.start", data={"agents": wave})
-            done = await asyncio.gather(*(self.attempt(hired[i], self.task_for(bp, i, outputs, edges), depth)
-                                          for i in wave))
+            tasks = [asyncio.ensure_future(self.attempt(hired[i], self.task_for(bp, i, outputs, edges), depth))
+                     for i in wave]
+            try:
+                done = await asyncio.gather(*tasks)
+            except BaseException:
+                for t in tasks:  # one teammate failed for good: stop the rest instead of orphaning them
+                    t.cancel()
+                raise
             outputs.update(zip(wave, done))
         if self.m.scorer:
             outputs = dict(zip(outputs, await asyncio.gather(
