@@ -33,12 +33,14 @@ def settings_path() -> Path:
     return Path(os.environ.get("AGENT_FACTORY_LOCAL_DIR", root / ".local")) / "settings.json"
 
 
-def make(provider_id: str, api_key: str) -> Provider:
+def make(provider_id: str, api_key: str, base_url: str = "") -> Provider:
+    """base_url overrides an OpenAI-compatible provider's endpoint (a proxy); its embeddings are then unknown."""
     if provider_id == "anthropic":
         return Anthropic(api_key)
     if provider_id in OPENAI_COMPAT:
         url, max_field, embed_model = OPENAI_COMPAT[provider_id]
-        return OpenAICompat(provider_id, url, api_key, max_tokens_field=max_field, embed_model=embed_model)
+        return OpenAICompat(provider_id, base_url or url, api_key, max_tokens_field=max_field,
+                            embed_model=None if base_url else embed_model)
     raise ValueError(f"unknown provider {provider_id!r}")
 
 
@@ -48,4 +50,5 @@ def from_settings() -> tuple[Provider, str]:
     raw = json.loads(path.read_text()) if path.exists() else {}
     if not raw.get("api_key"):
         raise LookupError("no API key saved; add one in Settings")
-    return make(raw.get("provider", "anthropic"), raw["api_key"]), raw.get("model", "claude-sonnet-4-5")
+    provider = make(raw.get("provider", "anthropic"), raw["api_key"], raw.get("base_url", ""))
+    return provider, raw.get("model", "claude-sonnet-4-5")

@@ -57,6 +57,7 @@ class SettingsIn(BaseModel):
     api_key: str | None = None  # None keeps the stored key; "" clears it
     watch_folder: str | None = None  # None keeps it; "" stops watching
     embeddings: Literal["local", "provider"] | None = None  # None keeps it
+    base_url: str | None = None  # OpenAI-compatible endpoint override (proxy); None keeps it, "" uses the default
 
 
 def _read_settings() -> dict:
@@ -77,6 +78,7 @@ def _public_settings(raw: dict) -> dict:
         "key_hint": f"…{key[-4:]}" if len(key) >= 8 else ("set" if key else ""),
         "watch_folder": raw.get("watch_folder", ""),
         "embeddings": raw.get("embeddings", "local"),
+        "base_url": raw.get("base_url", ""),
         "stored_at": ".local/settings.json (gitignored)",
     }
 
@@ -108,12 +110,17 @@ async def save_settings(body: SettingsIn) -> dict:
     folder = (body.watch_folder or "").strip()
     if folder and not Path(folder).expanduser().is_dir():
         raise HTTPException(400, "watch_folder must be an existing folder on this machine (WSL path)")
-    if body.embeddings == "provider" and not OPENAI_COMPAT.get(body.provider, (None,) * 3)[2]:
+    url = (body.base_url or "").strip().rstrip("/")
+    if url and (body.provider not in OPENAI_COMPAT or not url.startswith(("https://", "http://"))):
+        raise HTTPException(400, "base_url needs an OpenAI-compatible provider and an http(s) URL")
+    if body.embeddings == "provider" and (url or not OPENAI_COMPAT.get(body.provider, (None,) * 3)[2]):
         raise HTTPException(400, f"{body.provider} has no embeddings API; keep local embeddings")
     current = _read_settings()
     current["provider"] = body.provider
     if body.embeddings:
         current["embeddings"] = body.embeddings
+    if body.base_url is not None:
+        current["base_url"] = url
     current["model"] = body.model
     if body.api_key is not None:
         current["api_key"] = body.api_key.strip()

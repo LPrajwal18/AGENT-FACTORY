@@ -20,6 +20,13 @@ def test_api_and_settings_roundtrip(tmp_path, monkeypatch):
     assert c.get("/api/settings").json()["embeddings"] == "local"
     assert c.post("/api/settings", json={"provider": "openai", "model": "gpt-5", "embeddings": "provider"}).json()["embeddings"] == "provider"
     assert c.post("/api/settings", json={"provider": "anthropic", "model": "m", "embeddings": "provider"}).status_code == 400
+    r = c.post("/api/settings", json={"provider": "openai", "model": "ClaudeSonnet4.6", "base_url": "https://api.proxion.in/v1/",
+                                      "embeddings": "local"}).json()
+    assert r["base_url"] == "https://api.proxion.in/v1" and r["has_key"]  # key kept
+    assert c.post("/api/settings", json={"provider": "anthropic", "model": "m", "base_url": "https://x"}).status_code == 400
+    assert c.post("/api/settings", json={"provider": "openai", "model": "m", "base_url": "ftp://x"}).status_code == 400
+    assert c.post("/api/settings", json={"provider": "openai", "model": "m", "base_url": "https://x",
+                                         "embeddings": "provider"}).status_code == 400  # a proxy's embeddings are unknown
 
 
 def test_interfaces_import():

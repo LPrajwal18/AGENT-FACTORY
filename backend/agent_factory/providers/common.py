@@ -119,6 +119,8 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "gemini-2.5-pro": (1.25, 0.31, 10), "gemini-2.5-flash": (0.3, 0.075, 2.5),
     "deepseek-chat": (0.28, 0.028, 0.42), "deepseek-reasoner": (0.28, 0.028, 0.42),
     "qwen3-max": (1.2, 0.24, 6), "qwen3-coder-plus": (1, 0.1, 5),
+    # proxy aliases (e.g. api.proxion.in): estimated at the vendor's list price
+    "ClaudeSonnet4.6": (3, 0.3, 15), "ClaudeOpus4.8": (15, 1.5, 75), "ClaudeHaiku4.5": (1, 0.1, 5),
     "anthropic/claude-sonnet-4.5": (3, 0.3, 15), "openai/gpt-5": (1.25, 0.125, 10),
     "qwen/qwen3-coder": (0.22, 0.22, 0.95), "deepseek/deepseek-r1": (0.4, 0.4, 2),
 }

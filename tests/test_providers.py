@@ -115,3 +115,14 @@ def test_from_settings(tmp_path, monkeypatch):
     assert p.id == "deepseek" and model == "deepseek-chat"
     for pid in ("anthropic", "openai", "gemini", "qwen", "openrouter"):
         assert providers.make(pid, "k").id == pid
+
+
+def test_base_url_overrides_openai_compatible_endpoint(tmp_path, monkeypatch):
+    import json as _json
+    from agent_factory import providers
+    monkeypatch.setenv("AGENT_FACTORY_LOCAL_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text(_json.dumps({"provider": "openai", "model": "ClaudeSonnet4.6",
+                                                          "api_key": "k" * 12, "base_url": "https://api.proxion.in/v1"}))
+    p, model = providers.from_settings()
+    assert (p._url, model, p._embed_model) == ("https://api.proxion.in/v1", "ClaudeSonnet4.6", None)
+    assert providers.make("openai", "k")._url == "https://api.openai.com/v1"

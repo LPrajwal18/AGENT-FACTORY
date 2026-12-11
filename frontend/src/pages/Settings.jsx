@@ -98,11 +98,12 @@ export default function Settings() {
   const [key, setKey] = useState('')
   const [folder, setFolder] = useState('')
   const [emb, setEmb] = useState('local')
+  const [baseUrl, setBaseUrl] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
     Promise.all([fetch('/api/providers').then((r) => r.json()), fetch('/api/settings').then((r) => r.json())]).then(([p, s]) => {
-      setProviders(p); setSaved(s); setProvider(s.provider); setModel(s.model); setFolder(s.watch_folder || ''); setEmb(s.embeddings || 'local')
+      setProviders(p); setSaved(s); setProvider(s.provider); setModel(s.model); setFolder(s.watch_folder || ''); setEmb(s.embeddings || 'local'); setBaseUrl(s.base_url || '')
     })
   }, [])
 
@@ -110,7 +111,7 @@ export default function Settings() {
   const pick = (p) => { setProvider(p.id); setModel(p.models[0]) }
 
   const save = async () => {
-    const r = await post('/api/settings', { provider, model, api_key: key || null, watch_folder: folder.trim(), embeddings: emb })
+    const r = await post('/api/settings', { provider, model, api_key: key || null, watch_folder: folder.trim(), embeddings: emb, base_url: provider === 'anthropic' ? '' : baseUrl.trim() })
     if (!r || r.error) {
       setError(r?.error || 'Could not reach the server')
       return toast('Could not save settings')
@@ -139,14 +140,19 @@ export default function Settings() {
           <Card title="Model and key">
             <div className="grid g2">
               <label className="field">Model (used by all agents)
-                <select className="select" value={model} onChange={(e) => setModel(e.target.value)}>
-                  {current?.models.map((m) => <option key={m}>{m}</option>)}
-                </select>
+                <input className="input mono" list="models" value={model} onChange={(e) => setModel(e.target.value)} />
+                <datalist id="models">{current?.models.map((m) => <option key={m} value={m} />)}</datalist>
               </label>
               <label className="field">API key
                 <input className="input mono" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)}
                   placeholder={saved?.has_key ? `stored ${saved.key_hint} · leave blank to keep` : 'paste key'} />
               </label>
+              {provider !== 'anthropic' && (
+                <label className="field">Base URL (OpenAI-compatible proxy, optional)
+                  <input className="input mono" value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setError('') }}
+                    placeholder="default endpoint · e.g. https://api.proxion.in/v1" />
+                </label>
+              )}
               <label className="field">Embeddings (memory search)
                 <select className="select" value={emb} onChange={(e) => { setEmb(e.target.value); setError('') }}>
                   <option value="local">bge-small-en-v1.5 · local, free</option>
