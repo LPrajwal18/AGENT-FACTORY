@@ -9,7 +9,7 @@ from typing import Any
 
 TOOL_OUTPUT_CHARS = 12_000
 LINGUA_MIN_CHARS = 4_000
-LINGUA_MODEL = "microsoft/llmlingua-2-xlm-roberta-large-meetingbank"
+LINGUA_MODEL = "microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank"  # ~0.7 GB; -xlm-roberta-large is 2.2 GB
 _UNSAFE = set(',\n:{}[]"')
 
 Saved = dict[str, int]
@@ -76,5 +76,8 @@ async def lingua(text: str, rate: float = 0.5) -> tuple[str, Saved]:
     comp = await asyncio.to_thread(_compressor)
     if not comp:
         return text, {}
-    out = (await asyncio.to_thread(comp.compress_prompt, text, rate=rate))["compressed_prompt"]
+    try:
+        out = (await asyncio.to_thread(comp.compress_prompt, text, rate=rate))["compressed_prompt"]
+    except Exception:  # compression is an optimisation: any failure keeps the original text
+        return text, {}
     return (out, {"llmlingua": tokens(len(text) - len(out))}) if len(out) < len(text) else (text, {})

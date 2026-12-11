@@ -30,3 +30,25 @@ def test_governor_tallies_savings(tmp_path):
     g.record(TraceEvent("r", "tool", "a", 0, data={"saved": {"toon": 30}}))
     s = {x["how"]: x["saved"] for x in g.snapshot()["savings"]}
     assert s == {"prompt caching": 600, "toon": 150} and g.snapshot()["spent"] == 1010
+
+
+def test_lingua_detected_at_runtime_with_fallback(monkeypatch):
+    from agent_factory.runtime import compress
+    long = "The quarterly review covered revenue, churn and hiring plans in detail. " * 80
+
+    class Comp:
+        def __init__(self, fail):
+            self.fail = fail
+
+        def compress_prompt(self, text, rate):
+            if self.fail:
+                raise RuntimeError("model broke")
+            return {"compressed_prompt": text[: len(text) // 2]}
+
+    monkeypatch.setattr(compress, "_lingua", False)  # not installed
+    assert asyncio.run(lingua(long)) == (long, {})
+    monkeypatch.setattr(compress, "_lingua", Comp(fail=True))
+    assert asyncio.run(lingua(long)) == (long, {})
+    monkeypatch.setattr(compress, "_lingua", Comp(fail=False))
+    out, saved = asyncio.run(lingua(long))
+    assert len(out) == len(long) // 2 and saved["llmlingua"] > 0
