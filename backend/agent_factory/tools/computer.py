@@ -10,6 +10,7 @@ import functools
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -93,16 +94,58 @@ def windows_python() -> str | None:
     return _out("wslpath", "-u", appdata + r"\agent-factory\desktop-venv\Scripts\python.exe")
 
 
+@functools.cache
+def _win_root() -> str:
+    return _out("wslpath", "-w", "/").rstrip("\\")
+
+
+def win_path(p: str | Path) -> str:
+    return _win_root() + str(p).replace("/", "\\")
+
+
+_daemon: subprocess.Popen | None = None
+_daemon_lock = threading.Lock()
+
+
+def _daemon_call(winpy: str, req: str, timeout: float = 60) -> dict | None:
+    """One request to the long-lived Windows daemon (started on first use). None if the daemon died."""
+    global _daemon
+    with _daemon_lock:
+        if _daemon is None or _daemon.poll() is not None:
+            _daemon = subprocess.Popen([winpy, "-u", win_path(desktop_agent.__file__), "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, text=True, bufsize=1, cwd="/")
+        killer = threading.Timer(timeout, _daemon.kill)  # a hung action must not hang the run
+        killer.start()
+        try:
+            _daemon.stdin.write(req + "\n")
+            _daemon.stdin.flush()
+            line = _daemon.stdout.readline()
+        except OSError:
+            line = ""
+        finally:
+            killer.cancel()
+        if not line:
+            _daemon.kill()
+            _daemon = None
+            return None
+        return json.loads(line)
+
+
 def _desktop(args, shot: Path) -> str:
     winpy = windows_python()
     if winpy is None:
         return json.dumps(desktop_agent.act(args, str(shot)))
-    req = json.dumps({"args": args, "shot": _out("wslpath", "-w", str(shot))})
-    r = subprocess.run([winpy, _out("wslpath", "-w", desktop_agent.__file__)], input=req, capture_output=True,
-                       text=True, timeout=60)
-    if r.returncode:
-        raise RuntimeError(f"windows desktop agent failed: {r.stderr.strip()[-500:]}")
-    return json.dumps({**json.loads(r.stdout), "screenshot": str(shot)})
+    req = json.dumps({"args": args, "shot": win_path(shot)})
+    out = _daemon_call(winpy, req)
+    if out is None:  # daemon could not start or crashed: one-shot run reports the real error
+        r = subprocess.run([winpy, win_path(desktop_agent.__file__)], input=req,
+                           capture_output=True, text=True, timeout=60, cwd="/")
+        if r.returncode:
+            raise RuntimeError(f"windows desktop agent failed: {r.stderr.strip()[-500:]}")
+        out = json.loads(r.stdout)
+    if "error" in out:
+        raise RuntimeError(out["error"])
+    return json.dumps({**out, "screenshot": str(shot)})
 
 
 @tool("desktop", "Control the owner's desktop: action screenshot | click {x, y, button?, clicks?} | move {x, y} | "

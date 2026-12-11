@@ -12,6 +12,7 @@ from .base import READ, SANDBOX, clip, in_workspace, settings, tool
 
 TEXT = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".xml", ".html", ".py", ".js", ".ts", ".sql", ".log"}
 IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+INGESTABLE = TEXT | IMAGES | {".pdf", ".docx", ".xlsx", ".xlsm"}
 
 
 _ocr = None

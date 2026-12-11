@@ -95,6 +95,48 @@ def test_desktop_routing(env, monkeypatch):
     computer.windows_python.cache_clear()
 
 
+FAKE_PYAUTOGUI = """
+import os
+PAUSE = 0
+def size(): return (100, 50)
+def position(): return (1, 2)
+def moveTo(x, y):
+    if x < 0: raise ValueError("off screen")
+    if x == 999: os._exit(1)
+class _Im:
+    def save(self, path, **kw): open(path, "w").write(str(os.getpid()))
+def screenshot(): return _Im()
+"""
+
+
+def test_desktop_daemon_reused_and_restarted(env, monkeypatch, tmp_path):
+    import sys
+    from agent_factory.tools import computer
+
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    (fake / "pyautogui.py").write_text(FAKE_PYAUTOGUI)
+    monkeypatch.setenv("PYTHONPATH", str(fake))
+    monkeypatch.setattr(computer, "win_path", str)
+    computer.windows_python.cache_clear()
+    env["configure"]({"desktop": {"python": sys.executable}})
+    try:
+        pids = []
+        for x in (10, 20):
+            out = json.loads(call(env, "desktop", action="move", x=x, y=5))
+            pids.append(open(out["screenshot"]).read())
+        assert out["screen"] == [100, 50] and pids[0] == pids[1]  # same daemon process both times
+        assert "off screen" in call(env, "desktop", action="move", x=-1, y=0)  # error reply, daemon stays up
+        assert "error" in call(env, "desktop", action="move", x=999, y=0)  # crash: one-shot fallback reports it
+        out = json.loads(call(env, "desktop", action="screenshot"))
+        assert open(out["screenshot"]).read() != pids[0]  # a fresh daemon took over
+    finally:
+        if computer._daemon:
+            computer._daemon.kill()
+        computer._daemon = None
+        computer.windows_python.cache_clear()
+
+
 def test_web_fetch_search_allowlist(env):
     def handler(req):
         if "duckduckgo" in req.url.host:

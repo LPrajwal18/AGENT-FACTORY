@@ -14,11 +14,9 @@ from pathlib import Path
 from ..interfaces import MemoryStore, RunContext
 from . import base
 from .base import NETWORK, Registry, settings
-from .files import IMAGES, TEXT, extract_text
+from .files import INGESTABLE, extract_text
 
 log = logging.getLogger(__name__)
-INGESTABLE = TEXT | IMAGES | {".pdf", ".docx", ".xlsx", ".xlsm"}
-
 
 async def ingest_folder(folder: str | Path, store: MemoryStore) -> int:
     """Index new or changed files once. Mtimes are kept in `.local/ingest-state.json`. Returns files indexed."""

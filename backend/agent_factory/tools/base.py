@@ -28,6 +28,23 @@ def settings() -> dict:
         return {}
 
 
+def save_section(section: str, values: dict | None) -> None:
+    """Merge `values` into `tools.<section>` of the gitignored settings file (None removes the section)."""
+    f = LOCAL_DIR / "settings.json"
+    try:
+        raw = json.loads(f.read_text()) if f.exists() else {}
+    except json.JSONDecodeError:
+        raw = {}
+    tools = raw.setdefault("tools", {})
+    if values is None:
+        tools.pop(section, None)
+    else:
+        tools[section] = {**tools.get(section, {}), **values}
+    LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(raw, indent=2))
+    os.chmod(f, 0o600)
+
+
 def cred(section: str, key: str) -> str:
     v = settings().get(section, {}).get(key)
     if not v:
