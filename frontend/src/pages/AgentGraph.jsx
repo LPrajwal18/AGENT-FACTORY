@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { ReactFlow, Background, Controls, Handle, Position, addEdge, useEdgesState, useNodesState, MarkerType } from '@xyflow/react'
 
 function AgentNode({ data, selected }) {
@@ -34,14 +34,28 @@ export function toEdge(e) {
   }
 }
 
-export default function AgentGraph({ agents, edges, onSelect, height = 540 }) {
+// onEdges(handoffs) is called with [[from, to], ...] between teammates after the user connects or deletes an edge
+export default function AgentGraph({ agents, edges, onSelect, onEdges, height = 540 }) {
   const initialNodes = useMemo(
     () => agents.map((a) => ({ id: a.id, type: 'agent', position: { x: a.x, y: a.y }, data: { agent: a, fired: a.status === 'fired', badge: a.badge } })),
     [agents],
   )
   const [nodes, , onNodesChange] = useNodesState(initialNodes)
   const [es, setEdges, onEdgesChange] = useEdgesState(edges.map(toEdge))
-  const onConnect = useCallback((c) => setEdges((eds) => addEdge(toEdge({ ...c, id: `u${Date.now()}`, label: 'handoff', kind: 'handoff' }), eds)), [setEdges])
+  const dirty = useRef(false)
+  const onConnect = useCallback((c) => {
+    dirty.current = true
+    setEdges((eds) => addEdge(toEdge({ ...c, id: `u${Date.now()}`, label: 'handoff', kind: 'handoff' }), eds))
+  }, [setEdges])
+  const onChange = useCallback((ch) => {
+    dirty.current ||= ch.some((x) => x.type === 'remove')
+    onEdgesChange(ch)
+  }, [onEdgesChange])
+  useEffect(() => {
+    if (!dirty.current || !onEdges) return
+    dirty.current = false
+    onEdges(es.filter((e) => e.kind === 'handoff' && e.source !== 'manager' && e.target !== 'manager').map((e) => [e.source, e.target]))
+  }, [es, onEdges])
 
   return (
     <div className="graph-wrap" style={{ height }}>
@@ -50,7 +64,7 @@ export default function AgentGraph({ agents, edges, onSelect, height = 540 }) {
         edges={es}
         nodeTypes={nodeTypes}
         onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
+        onEdgesChange={onChange}
         onConnect={onConnect}
         onNodeClick={(_, n) => onSelect && onSelect(n.id)}
         fitView

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useSession, PageHead, Card, Icon, NextBtn, Avatar, Pill, toast, post, money } from '../ui.jsx'
 import AgentGraph from './AgentGraph.jsx'
 
@@ -45,6 +45,17 @@ export default function Team() {
     if (emp) fetch(`/api/team/employees/${emp.id}`).then((r) => (r.ok ? r.json() : null)).then(setDetail).catch(() => {})
   }, [emp?.id, emp?.version])
 
+  const saveEdges = useCallback(async (handoffs) => {
+    const r = await post('/api/blueprint/edit', { edges: handoffs })
+    toast(r?.error || (r ? 'Handoffs saved to the blueprint' : 'Handoffs changed (mock)'))
+  }, [])
+  const addRole = async (p) => {
+    setBusy(true)
+    const r = await post('/api/blueprint/edit', { add_role: p })
+    setBusy(false)
+    toast(r?.error || (r ? `${p} agent added to the blueprint` : `${p} agent added to graph (mock)`))
+  }
+
   const act = async (url, done) => {
     setBusy(true)
     const r = await post(url)
@@ -77,7 +88,7 @@ export default function Team() {
           </>} tight>
           {showOrg
             ? <AgentGraph key={'org' + org.map((x) => x.id + x.status + x.version).join()} agents={org} edges={company.org.edges} onSelect={setSel} />
-            : <AgentGraph key={agents.map((x) => x.id + (x.status || '')).join()} agents={agents} edges={edges} onSelect={setSel} />}
+            : <AgentGraph key={agents.map((x) => x.id + (x.status || '')).join()} agents={agents} edges={edges} onSelect={setSel} onEdges={saveEdges} />}
         </Card>
 
         <div className="stack">
@@ -129,10 +140,10 @@ export default function Team() {
             </>}
           </Card>
 
-          {!company && (
-            <Card title="Add an agent">
+          {!showOrg && (
+            <Card title="Add an agent" sub="until the blueprint is approved">
               <div className="row" style={{ flexWrap: 'wrap', gap: 5 }}>
-                {PALETTE.map((p) => <button key={p} className="btn sm" onClick={() => toast(`${p} agent added to graph (mock)`)}><Icon name="plus" size={11} />{p}</button>)}
+                {PALETTE.filter((p) => p !== 'Manager').map((p) => <button key={p} className="btn sm" disabled={busy} onClick={() => addRole(p)}><Icon name="plus" size={11} />{p}</button>)}
               </div>
             </Card>
           )}

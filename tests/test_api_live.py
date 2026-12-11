@@ -77,6 +77,13 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert bp["success"] == ["says ok"] and bp["budget"]["max_steps"]
         team = c.get("/api/team").json()
         assert {a["name"] for a in team["agents"]} >= {"Manager", "Scout", "Forge", "Critic"}
+        ids = {a["name"]: a["id"] for a in team["agents"]}
+        ed = c.post("/api/blueprint/edit", json={"add_role": "Data analyst"}).json()
+        data = next(a["id"] for a in ed["agents"] if a["role"] == "Data")
+        ed = c.post("/api/blueprint/edit", json={"edges": [[ids["Scout"], data], ["manager", data], [data, data]]}).json()
+        assert [(e["source"], e["target"]) for e in ed["edges"] if e["id"].startswith("e")] == [(ids["Scout"], data)]
+        assert c.get("/api/blueprint").json()["version"] == "bp-3"
+        assert c.post("/api/blueprint/edit", json={"add_role": "critic"}).status_code == 400
 
         assert c.post("/api/blueprint/approve").json()["status"] == "queued"
         s = wait(c, "done", "failed")

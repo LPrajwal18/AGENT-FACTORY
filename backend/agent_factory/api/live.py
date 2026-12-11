@@ -28,7 +28,9 @@ from ..company import Company, make_company_router
 from ..evals import History, generate, judge_scorer, llm_mutator, score
 from ..fleet import Fleet, make_fleet_router
 from ..interfaces import TraceEvent
-from ..manager import TEMPLATES, Blueprint, Manager, plan, template
+from ..manager import ROLES, TEMPLATES, Blueprint, Manager, plan, template
+from ..manager.blueprint import hire_spec
+from ..manager.roles import role_of
 from ..memory import LocalMemory, purge_traces, redact
 from ..runtime import TraceStore, hirer, record, replay
 from ..scheduler import Gmail, Scheduler, make_router
@@ -485,6 +487,36 @@ async def approve_blueprint(sid: str | None = SID) -> dict:
         s["task"] = f.spawn(f.run(s))
         s["status"] = "queued"
     return {"session_id": s["id"], "status": s["status"]}
+
+
+class BlueprintEdit(BaseModel):
+    add_role: str | None = None  # a role or job title from the graph editor's palette
+    edges: list[list[str]] | None = None  # the full set of handoffs [from_id, to_id] between teammates
+
+
+@router.post("/blueprint/edit")
+async def edit_blueprint(body: BlueprintEdit, sid: str | None = SID) -> dict:
+    """Graph-editor changes to a blueprint that is still awaiting approval."""
+    s = session("blueprint", sid=sid)
+    if s["status"] != "awaiting approval":
+        raise HTTPException(409, "the team can be edited until its blueprint is approved")
+    bp = s["blueprint"]
+    if body.add_role is not None:
+        role = role_of(body.add_role)
+        if role in (None, "critic", "manager"):
+            raise HTTPException(400, f"cannot add a {body.add_role!r} agent")
+        spec = hire_spec(role, "", len(bp.agents))
+        while spec.id in {a.id for a in bp.agents}:
+            spec.id += "x"
+        bp.agents.insert(next((i for i, a in enumerate(bp.agents) if a.role == "critic"), len(bp.agents)), spec)
+        bp.tasks[spec.id], bp.permissions[spec.id] = bp.brief, ROLES[role][2]
+        for a in bp.agents:  # same split as the planner: one share each plus one for the Manager
+            a.token_slice = bp.budget // (len(bp.agents) + 1)
+    if body.edges is not None:
+        ids = {a.id for a in bp.agents if a.role != "critic"}
+        bp.edges = [[f, t] for f, t in (e[:2] for e in body.edges if len(e) >= 2) if f in ids and t in ids and f != t]
+    bp.version += 1
+    return await team(sid)
 
 
 @router.get("/blueprint")
