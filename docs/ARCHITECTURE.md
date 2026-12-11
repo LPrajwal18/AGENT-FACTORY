@@ -37,3 +37,4 @@ All cross-module types live in `backend/agent_factory/interfaces.py`. A module m
 ## Interface changelog
 
 - 2026-12-11: initial contracts (Provider, Tool, Agent, TraceEvent, MemoryStore, BudgetGovernor).
+- 2026-12-11 (core): all additive with defaults. `Message.tool_calls` (assistant turns that requested tools, needed to replay history to vendors); `Usage.cost_usd` (filled by providers); `Provider.chat(..., on_text=)` streaming callback; `BudgetDecision.downshift`; `BudgetGovernor.open_brief(run_id, tokens=0, slices=None)` (manager sets a brief's budget and per-agent slices; run_id is the brief's run); event type `compact`.

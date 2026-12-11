@@ -6,17 +6,9 @@ Every module depends on this file, never on another module's internals.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Literal, Protocol, runtime_checkable
+from typing import Any, AsyncIterator, Callable, Literal, Protocol, runtime_checkable
 
 Role = Literal["system", "user", "assistant", "tool"]
-
-
-@dataclass
-class Message:
-    role: Role
-    content: str
-    name: str | None = None  # tool name when role == "tool"
-    tool_call_id: str | None = None
 
 
 @dataclass
@@ -27,10 +19,20 @@ class ToolCall:
 
 
 @dataclass
+class Message:
+    role: Role
+    content: str
+    name: str | None = None  # tool name when role == "tool"
+    tool_call_id: str | None = None
+    tool_calls: list[ToolCall] = field(default_factory=list)  # assistant turns that requested tools
+
+
+@dataclass
 class Usage:
-    input_tokens: int = 0
+    input_tokens: int = 0  # includes cached_tokens
     output_tokens: int = 0
     cached_tokens: int = 0
+    cost_usd: float = 0.0
 
     @property
     def total(self) -> int:
@@ -60,7 +62,8 @@ class Provider(Protocol):
     id: str
 
     async def chat(self, messages: list[Message], *, model: str, tools: list[ToolSpec] | None = None,
-                   max_tokens: int = 4096) -> ChatResult: ...
+                   max_tokens: int = 4096, on_text: Callable[[str], None] | None = None) -> ChatResult: ...
+    # on_text receives streamed text deltas; the returned ChatResult is always complete.
 
     async def embed(self, texts: list[str], *, model: str | None = None) -> list[list[float]]: ...
 
@@ -98,7 +101,7 @@ class RunContext:
 EventType = Literal[
     "run.start", "run.end", "plan", "llm", "tool", "handoff", "parallel.start", "parallel.merge",
     "debate", "critic", "memory.recall", "memory.write", "approval.request", "approval.result",
-    "retry", "budget.downshift", "error",
+    "retry", "budget.downshift", "compact", "error",
 ]
 
 
@@ -146,11 +149,15 @@ class BudgetDecision:
     allowed: bool
     max_context: int  # per-call ceiling after any downshift
     reason: str = ""
+    downshift: bool = False  # spend ahead of plan: summarize more, fewer parallel agents and critic rounds
 
 
 @runtime_checkable
 class BudgetGovernor(Protocol):
     """budget/: 1B cap; build-phase pool (500M to Dec 18), then the normal governor."""
+
+    def open_brief(self, run_id: str, *, tokens: int = 0, slices: dict[str, int] | None = None) -> None: ...
+    # tokens 0 = default brief budget (5M); slices = per-agent token caps within it
 
     def check(self, *, run_id: str, agent_id: str, est_tokens: int) -> BudgetDecision: ...
 
