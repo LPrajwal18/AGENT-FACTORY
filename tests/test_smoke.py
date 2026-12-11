@@ -1,0 +1,24 @@
+from fastapi.testclient import TestClient
+
+from agent_factory import interfaces
+from agent_factory.api import main
+
+
+def test_api_and_settings_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "LOCAL_DIR", tmp_path)
+    monkeypatch.setattr(main, "SETTINGS_FILE", tmp_path / "settings.json")
+    c = TestClient(main.app)
+
+    assert c.get("/api/health").json()["ok"] is True
+    s = c.get("/api/session").json()
+    assert s["budget"]["cap"] == 1_000_000_000 and len(s["team"]["agents"]) >= 9
+
+    r = c.post("/api/settings", json={"provider": "openai", "model": "gpt-5", "api_key": "sk-test-12345678"}).json()
+    assert r["has_key"] and r["key_hint"] == "…5678" and "sk-test" not in str(r)
+    assert c.post("/api/settings", json={"provider": "nope", "model": "x"}).status_code == 400
+
+
+def test_interfaces_import():
+    assert interfaces.Usage(1, 2).total == 3
+    for proto in (interfaces.Provider, interfaces.Tool, interfaces.Agent, interfaces.MemoryStore, interfaces.BudgetGovernor):
+        assert proto.__name__

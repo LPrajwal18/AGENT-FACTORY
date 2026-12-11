@@ -1,0 +1,39 @@
+# Architecture
+
+Single owner, local first (WSL), plain local processes, no Docker yet. Python 3.11+ backend (FastAPI), React + Vite frontend, served together on `0.0.0.0:8790`.
+
+## Modules and boundaries
+
+All cross-module types live in `backend/agent_factory/interfaces.py`. A module may import `interfaces` and its own files only; it talks to other modules through those types. Changing `interfaces.py` needs a line in this file's changelog below.
+
+| Module | Owns | Exposes (via `interfaces`) | Consumes |
+|---|---|---|---|
+| `providers/` | Anthropic, OpenAI, Gemini, DeepSeek, Qwen, OpenRouter clients; prompt caching flags; key loading from `.local/settings.json` | `Provider` | — |
+| `runtime/` | Executing `AgentSpec`s as local processes/asyncio tasks, handoffs, parallel branches + merge, retries, trace storage (SQLite `.local/factory.db`, 90-day purge), per-call context ceiling and compaction | `Agent`, `TraceEvent`, `RunContext` | `Provider`, `Tool`, `MemoryStore`, `BudgetGovernor` |
+| `tools/` | Tool registry and permission ladder (L0 read, L1 sandbox write, L2 network allowlist, L3 external write with approval, L4 never); MCP, GitHub, web/browser, desktop control, SQL (read-only + mirror), Gmail, Slack, files | `Tool`, `ToolSpec` | — |
+| `memory/` | Obsidian-compatible Markdown vault, mem0 extraction, LanceDB vectors (local bge-small embeddings by default), ingest (watched folder, connector sync), redaction (Presidio + detect-secrets) | `MemoryStore`, `MemoryHit` | `Provider` (optional embeddings) |
+| `manager/` | Brief → blueprint, hiring/firing by eval score, task split, merge of parallel work, critic/debate step, approvals by email | `AgentSpec` lists (blueprints) | `Provider`, evals results |
+| `evals/` | Case generation from the brief, real checks (tests, SQL ground truth, links), hillclimb, auto-promotion | scores per version | `TraceEvent`, runtime |
+| `budget/` | 1B-token governor: build-phase pool (500M, no daily cap, ends Dec 18), then normal governor (reserve, daily allowance, per-brief and per-agent slices, thresholds, downshifts) | `BudgetGovernor`, `BudgetDecision` | `TraceEvent` usage |
+| `scheduler/` | Cron schedules (run while the PC is on, catch up on start), local webhooks, inbound email, chat triggers | starts runs | runtime |
+| `api/` | FastAPI routes, SSE stream of `TraceEvent`s, settings, serving `frontend/dist` | HTTP | all of the above |
+| `frontend/` | React UI (dark + light), agent graph editor (React Flow) | — | `api/` only |
+
+## How a run flows
+
+1. `api` receives a brief (chat, webhook, email or schedule via `scheduler`).
+2. `manager` turns it into a blueprint (`AgentSpec[]` + edges + triggers + success criteria) and asks the owner to approve.
+3. `evals` generates cases from the success criteria.
+4. `runtime` executes the team. Before every LLM call it asks `budget.check(...)`; it recalls from `memory`, calls tools through the permission ladder, and emits `TraceEvent`s.
+5. `budget.record` and `evals` consume the events; `manager` hires/fires and `evals` auto-promotes better versions.
+6. `api` streams events to the UI; approvals and alerts go to the owner by email.
+
+## Rules every module follows
+
+- Ponytail (`rules/ponytail/AGENTS.md`, MIT) for all code, by humans and by the factory's coding agents.
+- Secrets only in `.local/` (gitignored). Never log keys, prompts with secrets, or personal data.
+- Each module ships one smoke test in `tests/`.
+
+## Interface changelog
+
+- 2026-12-11: initial contracts (Provider, Tool, Agent, TraceEvent, MemoryStore, BudgetGovernor).

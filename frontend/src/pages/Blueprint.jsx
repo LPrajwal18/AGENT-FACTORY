@@ -1,0 +1,86 @@
+import { useState } from 'react'
+import { useSession, PageHead, Card, Icon, NextBtn, Pill, AgentChip, toast, money } from '../ui.jsx'
+
+const TRIGGER_ICON = { chat: 'chat', webhook: 'hook', schedule: 'clock', email: 'mail' }
+
+export default function Blueprint() {
+  const { blueprint: b } = useSession()
+  const [approved, setApproved] = useState(false)
+  const [triggers, setTriggers] = useState(b.triggers)
+
+  return (
+    <>
+      <PageHead title={`Blueprint ${b.version}`} desc="The spec Atlas will build from. Everything here is editable; nothing runs until you approve.">
+        <button className="btn"><Icon name="file" size={13} />View as YAML</button>
+        {approved
+          ? <NextBtn to="build" label="Go to build" />
+          : <button className="btn primary" onClick={() => { setApproved(true); toast('Blueprint bp-3 approved · build started') }}><Icon name="check" size={13} />Approve & build</button>}
+      </PageHead>
+
+      <div className="grid g2">
+        <Card title="Permission ladder" sub="least privilege by default" tight>
+          <table className="tbl">
+            <thead><tr><th>Level</th><th>Allows</th><th>Agents</th><th>Approval</th></tr></thead>
+            <tbody>
+              {b.permissions.map((p) => (
+                <tr key={p.level}>
+                  <td className="nowrap"><span className="tag">L{p.level}</span> {p.name}</td>
+                  <td className="t2 small">{p.desc}</td>
+                  <td>
+                    <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                      {p.agents.length === 0 ? <span className="muted">none</span> : p.agents[0] === 'all' ? <span className="t2">all</span> : p.agents.map((id) => <AgentChip key={id} id={id} />)}
+                    </div>
+                  </td>
+                  <td>{p.level === 4 ? <Pill tone="err">blocked</Pill> : p.approval ? <Pill tone="warn">you</Pill> : <span className="muted">auto</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+
+        <div className="stack">
+          <Card title="Triggers" tight>
+            {triggers.map((t, i) => (
+              <div key={t.type} className="list-item" style={{ alignItems: 'center' }}>
+                <Icon name={TRIGGER_ICON[t.type]} size={14} />
+                <div><div style={{ textTransform: 'capitalize' }}>{t.type}</div><div className="muted small">{t.detail}</div></div>
+                <label className="right row small muted">
+                  <input type="checkbox" checked={t.enabled} onChange={() => setTriggers(triggers.map((x, j) => (j === i ? { ...x, enabled: !x.enabled } : x)))} />
+                  {t.enabled ? 'on' : 'off'}
+                </label>
+              </div>
+            ))}
+          </Card>
+          <Card title="Budget & limits">
+            <div className="grid g4" style={{ gap: 10 }}>
+              <div><div className="muted xs">Hard cap</div><b>{money(b.budget.cap)}</b></div>
+              <div><div className="muted xs">Ask at</div><b>{Math.round(b.budget.alert * 100)}%</b></div>
+              <div><div className="muted xs">Max steps</div><b>{b.budget.max_steps}</b></div>
+              <div><div className="muted xs">Wall clock</div><b>{b.budget.max_wall_minutes} min</b></div>
+            </div>
+          </Card>
+        </div>
+
+        <Card title="Memory" tight>
+          <table className="tbl">
+            <tbody>
+              {b.memory.map((m) => (
+                <tr key={m.layer}><td className="nowrap"><b>{m.layer}</b></td><td className="t2 small">{m.detail}</td><td><span className="tag">{m.lib}</span></td></tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+
+        <Card title="Success criteria" sub="become the eval suite">
+          <div className="stack" style={{ gap: 7 }}>
+            {b.success.map((c) => (
+              <div key={c} className="row" style={{ alignItems: 'flex-start' }}>
+                <Icon name="check" size={14} style={{ color: 'var(--ok)', marginTop: 2 }} /><span>{c}</span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+    </>
+  )
+}
