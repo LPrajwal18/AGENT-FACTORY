@@ -179,6 +179,13 @@ def test_agent_failure_replans_then_emails(tmp_path):
     assert evs[-1].data["error"] and len(sent) == 1
 
 
+def test_planner_drops_invalid_cron():
+    triggers = [{"type": "schedule", "cron": c} for c in
+                ("0 9 * * 1-5", "*/15 * * * *", "0 9 * *", "61 * * * *", "0 25 * * *", "0 9 5-1 * *", "a b c d e", None)]
+    bp = build("monitor uptime", {"triggers": triggers + [{"type": "email"}]})
+    assert [t.get("cron") for t in bp.triggers] == ["0 9 * * 1-5", "*/15 * * * *", None]
+
+
 @pytest.mark.parametrize("raw", [
     {"team": {"role": "research"}, "success_criteria": "has links", "memory": "yes", "budget": "lots",
      "triggers": "daily"},

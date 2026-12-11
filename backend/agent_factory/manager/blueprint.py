@@ -85,12 +85,30 @@ def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
     share = budget // (len(agents) + 1)  # +1 keeps a slice for the Manager's own planning/merge calls
     for a in agents:
         a.token_slice = share
-    triggers = [t for t in _list(raw.get("triggers")) if isinstance(t, dict) and t.get("type") in TRIGGERS]
+    triggers = [t for t in _list(raw.get("triggers")) if isinstance(t, dict) and t.get("type") in TRIGGERS
+                and (t["type"] != "schedule" or valid_cron(t.get("cron")))]
     criteria = [str(c) for c in _list(raw.get("success_criteria")) if c] or [f"The result fully delivers: {brief}"]
     memory = raw.get("memory") if isinstance(raw.get("memory"), dict) else {}
     return Blueprint(brief=brief, agents=agents, tasks=tasks, edges=edges, triggers=triggers or [{"type": "chat"}],
                      success_criteria=criteria, permissions={a.id: ROLES[a.role][2] for a in agents},
                      memory={"long_term": True, "shared": True, **memory}, budget=budget)
+
+
+CRON_BOUNDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+CRON_PART = re.compile(r"^(\*|(\d+)(?:-(\d+))?)(?:/([1-9]\d*))?$")
+
+
+def valid_cron(expr: Any) -> bool:
+    """5-field cron with *, lists, ranges and steps, in bounds; the scheduler rejects anything else at deploy."""
+    fields = expr.split() if isinstance(expr, str) else []
+    if len(fields) != 5:
+        return False
+    for f, (lo, hi) in zip(fields, CRON_BOUNDS):
+        for part in f.split(","):
+            m = CRON_PART.match(part)
+            if not m or (m[2] and not lo <= int(m[2]) <= int(m[3] or m[2]) <= hi):
+                return False
+    return True
 
 
 def _list(v: Any) -> list:
