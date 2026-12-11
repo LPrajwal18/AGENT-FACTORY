@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 command -v node >/dev/null || { echo "Node 20+ is required (https://nodejs.org)"; exit 1; }
 
 python3 -m venv .venv
-.venv/bin/pip install -q -e ".[dev]"
+.venv/bin/pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+.venv/bin/pip install -q -e ".[dev,tools,memory]"
 
 (cd frontend && npm install --no-audit --no-fund)
 [ "${1:-}" = "--deps-only" ] && exit 0

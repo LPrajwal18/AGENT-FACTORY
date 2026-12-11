@@ -7,7 +7,7 @@ import pytest
 
 from agent_factory.interfaces import RunContext, Tool
 from agent_factory.tools import base, default_registry
-from agent_factory.tools.ingest import chunks, ingest_folder, run_syncs
+from agent_factory.tools.ingest import ingest_folder, run_syncs
 
 
 @pytest.fixture
@@ -149,6 +149,25 @@ def test_mcp_stdio_server(env, tmp_path):
     assert asyncio.run(go()) == "5"
 
 
+def test_shell_and_memory_recall(env, monkeypatch):
+    from agent_factory.interfaces import MemoryHit
+    from agent_factory.tools import shell
+
+    out = call(env, "shell", command="echo hi > f.txt && cat f.txt && pwd && exit 3")
+    assert out.splitlines() == ["exit 3", "hi", str(env["ws"])]
+    assert call(env, "shell", command="sleep 5", timeout_s=1).startswith("timeout after 1s")
+    monkeypatch.setattr(shell, "MAX_OUT", 10)
+    assert call(env, "shell", command="printf 'x%.0s' {1..50}; echo END").endswith("xxxxxxEND\n")
+    assert "memory_recall" not in env["reg"].tools
+
+    class Store(FakeStore):
+        async def recall(self, query, *, agent_id=None, k=8):
+            return [MemoryHit(f"{agent_id}:{query}:{k}", "agents/a1", 0.9)]
+
+    env["reg"] = default_registry(Store())
+    assert call(env, "memory_recall", query="db", k=2) == "[0.90] a1:db:2 (source: agents/a1)"
+
+
 class FakeStore:
     def __init__(self):
         self.added = []
@@ -166,11 +185,10 @@ def test_ingest_folder_and_syncs(env, tmp_path):
     store = FakeStore()
     assert asyncio.run(ingest_folder(folder, store)) == 1
     assert asyncio.run(ingest_folder(folder, store)) == 0  # unchanged files are not re-indexed
-    assert store.added[0][0].endswith("a.md#0") and "beta" in store.added[0][1]
-    assert chunks("x" * 4500, 2000) == ["x" * 2000, "x" * 2000, "x" * 500]
+    assert store.added == [(f"{folder / 'a.md'}#", "alpha\n\nbeta")]
 
     env["configure"]({"sync": [{"name": "readme", "tool": "web_fetch", "args": {"url": "https://a.test"}},
                                {"name": "bad", "tool": "slack_post", "args": {}}]},
                      lambda req: httpx.Response(200, text="synced text"))
-    assert asyncio.run(run_syncs(env["reg"], store, env["ctx"])) == {"readme": 1}
-    assert store.added[-1] == ("sync:readme#0", "synced text")
+    assert asyncio.run(run_syncs(env["reg"], store, env["ctx"])) == ["readme"]
+    assert store.added[-1] == ("sync:readme#", "synced text")

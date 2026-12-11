@@ -20,20 +20,6 @@ log = logging.getLogger(__name__)
 INGESTABLE = TEXT | IMAGES | {".pdf", ".docx", ".xlsx", ".xlsm"}
 
 
-def chunks(text: str, size: int = 2000) -> list[str]:
-    """Paragraph-packed chunks of at most ~size chars."""
-    out, cur = [], ""
-    for para in text.split("\n\n"):
-        while len(para) > size:
-            out.append(para[:size])
-            para = para[size:]
-        if len(cur) + len(para) > size and cur:
-            out.append(cur)
-            cur = ""
-        cur = f"{cur}\n\n{para}" if cur else para
-    return [c for c in out + [cur] if c.strip()]
-
-
 async def ingest_folder(folder: str | Path, store: MemoryStore) -> int:
     """Index new or changed files once. Mtimes are kept in `.local/ingest-state.json`. Returns files indexed."""
     state_file = base.LOCAL_DIR / "ingest-state.json"
@@ -47,8 +33,7 @@ async def ingest_folder(folder: str | Path, store: MemoryStore) -> int:
         except Exception as e:
             log.warning("ingest skipped %s: %s", p.name, type(e).__name__)
             continue
-        for i, c in enumerate(chunks(text)):
-            await store.add(c, source=f"{p}#{i}")
+        await store.add(text, source=f"{p}#")
         state[str(p)] = p.stat().st_mtime
         n += 1
     base.LOCAL_DIR.mkdir(parents=True, exist_ok=True)
@@ -63,9 +48,9 @@ async def watch(folder: str | Path, store: MemoryStore, every_s: float = 30) -> 
         await asyncio.sleep(every_s)
 
 
-async def run_syncs(registry: Registry, store: MemoryStore, ctx: RunContext) -> dict[str, int]:
-    """Run every configured connector sync; only read tools (level <= 2) may be used. Returns chunks per sync."""
-    done = {}
+async def run_syncs(registry: Registry, store: MemoryStore, ctx: RunContext) -> list[str]:
+    """Run every configured connector sync; only read tools (level <= 2) may be used. Returns the names synced."""
+    done = []
     for s in settings().get("sync", []):
         t = registry.tools.get(s["tool"])
         if t is None or t.spec.level > NETWORK:
@@ -75,8 +60,7 @@ async def run_syncs(registry: Registry, store: MemoryStore, ctx: RunContext) -> 
         if out.startswith("error:"):
             log.warning("sync %s failed", s.get("name"))
             continue
-        parts = chunks(out)
-        for i, c in enumerate(parts):
-            await store.add(c, source=f"sync:{s.get('name', s['tool'])}#{i}")
-        done[s.get("name", s["tool"])] = len(parts)
+        name = s.get("name", s["tool"])
+        await store.add(out, source=f"sync:{name}#")
+        done.append(name)
     return done
