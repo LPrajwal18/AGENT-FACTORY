@@ -7,6 +7,7 @@ catches person names. Without spaCy installed names pass through and a warning i
 from __future__ import annotations
 
 import logging
+import math
 import re
 
 log = logging.getLogger(__name__)
@@ -23,9 +24,27 @@ _SECRETS = [
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),  # JWT
 ]
 _BEARER = re.compile(r"(\b(?:Bearer|Basic|token)\s+)[A-Za-z0-9._~+/=-]{12,}", re.I)
-# any name ending in a secret word (STRIPE_SECRET_KEY=, GITHUB_TOKEN:, db_password=, SECRET_KEY_BASE=) keeps its name
-_ASSIGN = re.compile(r"""(\b\w*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|_key)"""
-                     r"""(?:_\w+)?["']?\s*[:=]\s*["']?)[^\s"',;]{4,}""", re.I)
+# a name ending in a secret word (STRIPE_SECRET_KEY=, GITHUB_TOKEN:, db_password=, SECRET_KEY_BASE=) keeps its name;
+# its value is redacted if the name is a password or the value looks like a secret (see _secretish)
+_ASSIGN = re.compile(r"""(\b(\w*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|_key)"""
+                     r"""(?:_\w+)?)["']?\s*[:=]\s*["']?)([^\s"',;]{4,})""", re.I)
+
+
+def _entropy(s: str) -> float:
+    return -sum(s.count(c) / len(s) * math.log2(s.count(c) / len(s)) for c in set(s))
+
+
+def _secretish(v: str) -> bool:
+    """Random-looking: mixed case + digits, or long with letters, digits and high entropy. `name1`, `created_at` pass."""
+    if len(v) < 8 or v.startswith("["):
+        return False
+    lower, upper, digit = (any(f(c) for c in v) for f in (str.islower, str.isupper, str.isdigit))
+    return (lower and upper and digit) or (len(v) >= 16 and digit and (lower or upper) and _entropy(v) >= 3.5)
+
+
+def _assign(m: re.Match) -> str:
+    password = re.search(r"pass|pwd", m.group(2), re.I)
+    return m.group(1) + "[SECRET]" if password or _secretish(m.group(3)) else m.group(0)
 _URL_PW = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+(@)", re.I)
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
@@ -58,7 +77,7 @@ def redact(text: str) -> str:
     for r in _SECRETS:
         text = r.sub("[SECRET]", text)
     text = _BEARER.sub(r"\1[SECRET]", text)
-    text = _ASSIGN.sub(r"\1[SECRET]", text)
+    text = _ASSIGN.sub(_assign, text)
     text = _URL_PW.sub(r"\1[SECRET]\2", text)
     text = _EMAIL.sub("[EMAIL]", text)
     text = _SSN.sub("[ID]", text)
