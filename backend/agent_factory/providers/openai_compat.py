@@ -54,8 +54,11 @@ class OpenAICompat:
         async for chunk in sse(self._client, f"{self._url}/chat/completions", self._headers, body):
             if u := chunk.get("usage"):
                 details = u.get("prompt_tokens_details") or {}
-                usage = Usage(u.get("prompt_tokens", 0), u.get("completion_tokens", 0),
-                              details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or 0)
+                prompt = u.get("prompt_tokens", 0)
+                cached = details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or 0
+                if cached > prompt:  # some proxies count cache reads outside prompt_tokens, Anthropic-style
+                    prompt += cached
+                usage = Usage(prompt, u.get("completion_tokens", 0), cached)
             for choice in chunk.get("choices") or []:
                 delta = choice.get("delta") or {}
                 if piece := delta.get("content"):

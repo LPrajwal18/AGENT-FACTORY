@@ -79,6 +79,13 @@ def test_openai_compat_streams_text_tools_usage():
     assert "sk-secret" not in repr(p)
 
 
+def test_openai_compat_proxy_counts_cache_outside_prompt():
+    events = [{"choices": [], "usage": {"prompt_tokens": 166, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 5760}}}]
+    p = OpenAICompat("openai", "https://proxy/v1", "k", client=sse_client(events, []))
+    r = asyncio.run(p.chat([Message("user", "hi")], model="ClaudeSonnet4.6"))
+    assert (r.usage.input_tokens, r.usage.cached_tokens) == (5926, 5760) and r.usage.cost_usd > 0
+
+
 def test_anthropic_caching_and_stream():
     events = [
         {"type": "message_start", "message": {"usage": {"input_tokens": 50, "cache_read_input_tokens": 900, "output_tokens": 1}}},
