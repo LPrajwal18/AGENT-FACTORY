@@ -1,13 +1,15 @@
 """Live routes backed by the real modules (docs/UI-API.md). Each returns its session key's shape from
 `mock_session.py`; routes answer 404 until there is real data, so the UI keeps the mock for that screen.
 
-Single owner: one factory session at a time. Approvals wait in memory until the owner answers.
+Several briefs can run at once (setting `max_concurrent`, default 2; the rest queue). Routes that show one brief
+take `?session=<id>` and default to the newest. Approvals wait in memory until the owner answers.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
@@ -16,15 +18,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .. import providers
 from ..budget import Governor
-from ..evals import History, generate, hillclimb, judge_scorer, llm_mutator, score
+from ..evals import History, generate, judge_scorer, llm_mutator, score
+from ..fleet import Fleet, make_fleet_router
 from ..interfaces import TraceEvent
-from ..manager import Blueprint, Manager, plan
+from ..manager import TEMPLATES, Blueprint, Manager, plan, template
 from ..memory import LocalMemory, purge_traces, redact
 from ..runtime import TraceStore, hirer, record, replay
 from ..scheduler import Gmail, Scheduler, make_router
@@ -35,6 +38,7 @@ from ..tools.computer import close_browser
 from ..tools.ingest import INGESTABLE, watch
 
 ROOT = Path(__file__).resolve().parents[3]
+log = logging.getLogger(__name__)
 KIND = {"product": "pm"}  # role -> UI agent kind where they differ
 COLOR = {"manager": "#8b5cf6", "pm": "#06b6d4", "data": "#14b8a6", "research": "#22c55e", "designer": "#ec4899",
          "coding": "#f59e0b", "qa": "#ef4444", "sales": "#3b82f6", "monitor": "#64748b", "browser": "#a3a3a3",
@@ -51,12 +55,18 @@ def now_ms() -> int:
 
 
 class Metered:
-    """Provider wrapper for calls made outside an agent (planning, eval cases, judging) so they count on the budget."""
+    """Provider wrapper for calls made outside an agent (planning, eval cases, judging) so they count on the budget.
+    With a governor, calls stop once the session's own brief budget (run_id = session id) is spent."""
 
-    def __init__(self, inner, emit: Callable[[TraceEvent], None], run_id: str, agent_id: str):
+    def __init__(self, inner, emit: Callable[[TraceEvent], None], run_id: str, agent_id: str, governor=None):
         self.inner, self.emit, self.run_id, self.agent_id, self.id = inner, emit, run_id, agent_id, inner.id
+        self.governor = governor
 
     async def chat(self, messages, **kw):
+        if self.governor:
+            d = self.governor.check(run_id=self.run_id, agent_id=self.agent_id, est_tokens=kw.get("max_tokens", 4096))
+            if not d.allowed:
+                raise RuntimeError(f"budget: {d.reason}")
         t0 = now_ms()
         res = await self.inner.chat(messages, **kw)
         self.emit(TraceEvent(self.run_id, "llm", self.agent_id, now_ms(), name=self.agent_id, dur_ms=now_ms() - t0,
@@ -83,6 +93,20 @@ def load_gmail(path: Path) -> Gmail | None:
         return None
 
 
+class LiveManager:
+    """The Manager Fleet runs: built per run from the current model settings, events stored and charged."""
+
+    def __init__(self, f: "Factory"):
+        self.f = f
+
+    async def run(self, brief: str, bp: Blueprint):
+        provider, model = providers.from_settings()
+        async for ev in record(self.f.manager(provider, model).run(brief, bp), self.f.store):
+            if ev.agent_id == "manager" and ev.type == "run.end":
+                await close_browser(ev.run_id)
+            yield ev
+
+
 class Factory:
     def __init__(self, local_dir: Path):
         local_dir.mkdir(parents=True, exist_ok=True)
@@ -93,12 +117,18 @@ class Factory:
         self.gmail = load_gmail(local_dir / "gmail.json")
         if self.gmail:
             self.governor.alert_hooks.append(self.gmail.alert_hook)
-        self.scheduler = Scheduler(self.run_brief, db)
-        self.session: dict[str, Any] | None = None
+        self.fleet = Fleet(db, LiveManager(self))
+        self.scheduler = self.fleet.scheduler = Scheduler(self.fleet.scheduler_run(self.run_brief), db)
+        self.sessions: dict[str, dict[str, Any]] = {}  # insertion order: newest last
+        self.slots = asyncio.Semaphore(int(read_settings().get("max_concurrent") or 2))
         self.approvals: dict[str, dict[str, Any]] = {}
         self.subs: dict[str, set[asyncio.Queue]] = {}  # run_id -> SSE listeners for streamed text
         self.watcher: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
+
+    @property
+    def session(self) -> dict[str, Any] | None:
+        return next(reversed(self.sessions.values()), None)
 
     def emit(self, ev: TraceEvent) -> None:
         self.governor.record(ev)
@@ -117,6 +147,7 @@ class Factory:
         if self.gmail:
             self.spawn(self.gmail.poll_trigger(self.run_brief))
         self.watch(read_settings().get("watch_folder") or "")
+        self.fleet.recover()
 
     def watch(self, folder: str) -> None:
         """Index a local folder into memory and keep it indexed (setting `watch_folder`); "" stops watching."""
@@ -124,10 +155,16 @@ class Factory:
             self.watcher.cancel()
             self.watcher = None
         if folder and Path(folder).expanduser().is_dir():
-            self.watcher = self.spawn(watch(Path(folder).expanduser(), self.memory))
+            self.watcher = self.spawn(self._watch(Path(folder).expanduser()))
+
+    async def _watch(self, folder: Path) -> None:
+        try:
+            await watch(folder, self.memory)
+        except Exception as e:  # e.g. memory extras not installed: the app keeps running, files stay "queued"
+            log.warning("watch_folder %s stopped: %s: %s", folder, type(e).__name__, e)
 
     def stop(self) -> None:
-        for t in list(self._tasks):
+        for t in [*self._tasks, *self.fleet.tasks]:
             t.cancel()
 
     async def purge_daily(self) -> None:
@@ -155,10 +192,41 @@ class Factory:
                 mail.cancel()
 
     def new_session(self, brief: str, source: str) -> dict:
-        self.session = {"id": "ses_" + uuid.uuid4().hex[:8], "brief": brief, "source": source, "status": "planning",
-                        "started": now_ms(), "log": []}
-        self.log(self.session, "info", "factory", f"Brief received from {source}: {brief[:120]}")
-        return self.session
+        s = {"id": "ses_" + uuid.uuid4().hex[:8], "brief": brief, "source": source, "status": "planning",
+             "started": now_ms(), "log": [], "task": None}
+        self.sessions[s["id"]] = s
+        self.log(s, "info", "factory", f"Brief received from {source}: {brief[:120]}")
+        return s
+
+    def from_template(self, tid: str, brief: str, source: str) -> dict:
+        """A brief that starts from a ready blueprint (manager.templates) instead of planning."""
+        bp = template(tid, brief)
+        s = self.new_session(bp.brief, source)
+        s.update(blueprint=bp, status="awaiting approval", template=tid)
+        self.log(s, "ok", "manager", f"Blueprint from template {TEMPLATES[tid]['name']}: {len(bp.agents)} agents, "
+                                     f"budget {bp.budget:,} tokens")
+        return s
+
+    def metered(self, s: dict, provider, agent_id: str) -> Metered:
+        return Metered(provider, self.emit, s["id"], agent_id, self.governor)
+
+    def cancel(self, s: dict) -> None:
+        """Stop a planning, queued or running brief. Its Manager run gets a closing run.end so traces end cleanly."""
+        if s["status"] in ("done", "failed", "cancelled"):
+            return
+        s["status"] = "cancelled"
+        self.log(s, "warn", "factory", "Cancelled by the owner")
+        if s.get("task"):
+            s["task"].cancel()
+        if rid := s.get("run_id"):
+            if not any(ev.type == "run.end" and ev.agent_id == "manager" for _, ev in self.store.events(rid)):
+                self.store.append(TraceEvent(rid, "run.end", "manager", now_ms(), data={"error": "cancelled"}))
+            self.spawn(close_browser(rid))
+        if team := s.get("team"):
+            # shortcut: Fleet.run_blueprint leaves a cancelled run open (recover() would re-run it); close it here
+            with self.fleet.db:
+                self.fleet.db.execute("UPDATE fleet_runs SET ended = ?, ok = 0, error = 'cancelled' "
+                                      "WHERE team_id = ? AND ended IS NULL", (time.time(), team))
 
     @staticmethod
     def log(s: dict, level: str, src: str, msg: str) -> None:
@@ -172,17 +240,25 @@ class Factory:
     async def run_brief(self, brief: str, source: str) -> dict:
         """Scheduler/email/chat triggers: plan and run without waiting for blueprint approval (full autonomy)."""
         s = self.new_session(brief, source)
-        await self.plan(s)
-        if s["status"] == "awaiting approval":
-            s["status"] = "running"
-            await self.run(s)
+
+        async def go():
+            await self.plan(s)
+            if s["status"] == "awaiting approval":
+                await self.run(s)
+
+        s["task"] = self.spawn(go())
+        try:
+            await s["task"]
+        except asyncio.CancelledError:
+            if s["status"] != "cancelled":  # the caller itself was cancelled, not the brief
+                raise
         return s
 
     async def plan(self, s: dict) -> None:
         try:
             provider, model = providers.from_settings()
             self.log(s, "step", "manager", f"Planning with {provider.id} · {model}")
-            bp, _ = await plan(s["brief"], Metered(provider, self.emit, s["id"], "manager"), model)
+            bp, _ = await plan(s["brief"], self.metered(s, provider, "manager"), model)
             s.update(blueprint=bp, status="awaiting approval")
             self.log(s, "ok", "manager", f"Blueprint bp-{bp.version}: {len(bp.agents)} agents, {len(bp.edges)} handoffs, "
                                          f"{len(bp.success_criteria)} success criteria, budget {bp.budget:,} tokens")
@@ -214,10 +290,21 @@ class Factory:
         return out, err, run_id, used
 
     async def run(self, s: dict) -> None:
+        """Queued until one of `max_concurrent` slots is free. Each Manager run (and each hillclimb candidate) has
+        its own brief budget on the governor, and the session's planning/eval calls have theirs, so briefs that
+        run at the same time never spend each other's tokens."""
+        s["status"] = "queued"
+        self.log(s, "info", "factory", "Queued: waiting for a free slot" if self.slots.locked() else "Starting")
+        async with self.slots:
+            if s["status"] == "queued":
+                s["status"] = "running"
+                await self._run(s)
+
+    async def _run(self, s: dict) -> None:
         bp = s["blueprint"]
         try:
             provider, model = providers.from_settings()
-            judged = Metered(provider, self.emit, s["id"], "evals")
+            judged = self.metered(s, provider, "evals")
             levels = sorted({t.spec.level for t in self.registry.tools.values()})
             self.log(s, "info", "tools", f"{len(self.registry.tools)} tools on the permission ladder (levels {levels})")
             self.log(s, "info", "memory", f"Vault {self.memory.vault.root} · recall on for every agent")
@@ -233,35 +320,25 @@ class Factory:
             rep = await score(cases, out, workspace=ws, provider=judged, model=model, sql_tool=sql)
             s["report"] = rep
             self.log(s, "step", "evals", f"{len(cases)} eval cases · baseline score {rep.score:.2f}")
-            if not err:
+            if not err:  # a working team is deployed to the fleet and self-improves; each promotion is a version
+                s["team"] = team = self.fleet.deploy(bp, name=s["brief"][:60], score=rep.score,
+                                                     template_id=s.get("template", ""))
+                self.log(s, "ok", "fleet", f"Deployed as team {team} v1")
                 s["status"] = "improving"
-
-                async def rerun(cfg: dict) -> tuple[str, int]:
-                    try:
-                        o, e, rid, used = await self.execute(None, provider, model, Blueprint.from_dict(cfg))
-                    except Exception as e:  # a mutated config that does not load scores zero, never crashes the loop
-                        self.log(s, "warn", "hillclimb", f"candidate rejected: {e}")
-                        return "", 0
-                    self.log(s, "step", "hillclimb", f"candidate run {rid}" + (f" failed: {e}" if e else ""))
-                    return o, used
-
-                res = await hillclimb(s["id"], bp.to_dict(), rerun, cases, brief_budget=bp.budget, history=self.history,
-                                      mutate=llm_mutator(Metered(provider, self.emit, s["id"], "hillclimb"), model),
-                                      provider=judged, model=model, workspace=ws, baseline=rep, sql_tool=sql)
+                res = await self.fleet.improve(team, cases, judged, model, workspace=ws, baseline=rep, sql_tool=sql,
+                                               mutate=llm_mutator(self.metered(s, provider, "hillclimb"), model))
                 s.update(version=res.version, score=res.score)
                 if res.config != bp.to_dict():
                     s["blueprint"] = Blueprint.from_dict(res.config)
                 self.log(s, "ok", "hillclimb", f"{res.rounds} rounds, {res.spent:,} tokens, stopped on {res.stop}; "
                                                f"promoted v{res.version} at {res.score:.2f}")
-            else:
-                s["version"] = self.history.record(s["id"], bp.to_dict(), rep.score, promote=True)
             s["status"] = "failed" if err else "done"
         except Exception as e:
             s.update(status="failed", error=str(e))
             self.log(s, "err", "factory", f"Failed: {e}")
             return
         if s.get("output"):  # long-term memory: durable facts from the result, extraction charged to the budget
-            self.memory.extractor, self.memory.model = Metered(provider, self.emit, s["id"], "memory"), model
+            self.memory.extractor, self.memory.model = self.metered(s, provider, "memory"), model
             try:
                 await self.memory.add(f"Brief: {s['brief']}\n\nResult: {s['output']}", source=s["run_id"])
             except Exception as e:  # memory deps missing or embedder offline: the run itself still succeeded
@@ -278,21 +355,32 @@ def factory() -> Factory:
     return _factory
 
 
-class _LazyScheduler:
-    """make_router needs a scheduler at import; the real one is created with the factory on first use."""
+class _Lazy:
+    """The routers need their object at import; the real one is created with the factory on first use."""
+
+    def __init__(self, attr: str):
+        self._attr = attr
 
     def __getattr__(self, name: str):
-        return getattr(factory().scheduler, name)
+        return getattr(getattr(factory(), self._attr), name)
 
 
-scheduler_router = make_router(_LazyScheduler())
+scheduler_router = make_router(_Lazy("scheduler"))
+fleet_router = make_fleet_router(_Lazy("fleet"))
+SID = Query(None, alias="session", description="session id; default the newest brief")
 
 
-def session(*keys: str) -> dict:
-    s = factory().session
+def session(*keys: str, sid: str | None = None) -> dict:
+    f = factory()
+    s = f.sessions.get(sid) if sid else f.session
     if not s or any(s.get(k) is None for k in keys):
         raise HTTPException(404, "no live data yet")
     return s
+
+
+def brief_row(s: dict) -> dict:
+    return {k: s.get(k) for k in ("id", "brief", "status", "run_id", "error", "version", "team", "template",
+                                  "source", "started")}
 
 
 # --- budget -------------------------------------------------------------
@@ -318,43 +406,61 @@ async def budget_settings(body: BudgetIn) -> dict:
 # --- brief, blueprint, team ---------------------------------------------
 
 class BriefIn(BaseModel):
-    text: str
+    text: str = ""
+    template: str | None = None  # a manager.templates() id: start from that blueprint; `text` replaces its brief
 
 
 @router.post("/briefs")
 async def start_brief(body: BriefIn) -> dict:
+    """Start a brief (plans, then waits for blueprint approval). Several may run at once; extra ones queue."""
     f = factory()
-    if not body.text.strip():
+    if body.template and body.template not in TEMPLATES:
+        raise HTTPException(400, f"unknown template {body.template}")
+    if not body.template and not body.text.strip():
         raise HTTPException(400, "empty brief")
-    if f.session and f.session["status"] in ("planning", "running", "evaluating", "improving"):
-        raise HTTPException(409, "a brief is already in progress")
     try:
         providers.from_settings()
     except LookupError as e:
         raise HTTPException(400, str(e))
-    s = f.new_session(body.text.strip(), "ui")
-    f.spawn(f.plan(s))
+    if body.template:
+        s = f.from_template(body.template, body.text.strip(), "ui")
+    else:
+        s = f.new_session(body.text.strip(), "ui")
+        s["task"] = f.spawn(f.plan(s))
     return {"session_id": s["id"]}
 
 
+@router.get("/briefs")
+async def list_briefs() -> list:
+    """All briefs of this app session, newest first."""
+    return [brief_row(s) for s in reversed(factory().sessions.values())]
+
+
 @router.get("/briefs/current")
-async def current_brief() -> dict:
-    s = session()
-    return {k: s.get(k) for k in ("id", "brief", "status", "run_id", "error", "version")}
+async def current_brief(sid: str | None = SID) -> dict:
+    return brief_row(session(sid=sid))
+
+
+@router.post("/briefs/{sid}/cancel")
+async def cancel_brief(sid: str) -> dict:
+    f = factory()
+    s = session(sid=sid)
+    f.cancel(s)
+    return brief_row(s)
 
 
 @router.post("/blueprint/approve")
-async def approve_blueprint() -> dict:
-    f, s = factory(), session("blueprint")
+async def approve_blueprint(sid: str | None = SID) -> dict:
+    f, s = factory(), session("blueprint", sid=sid)
     if s["status"] == "awaiting approval":
-        s["status"] = "running"
-        f.spawn(f.run(s))
+        s["task"] = f.spawn(f.run(s))
+        s["status"] = "queued"
     return {"session_id": s["id"], "status": s["status"]}
 
 
 @router.get("/blueprint")
-async def blueprint() -> dict:
-    s = session("blueprint")
+async def blueprint(sid: str | None = SID) -> dict:
+    s = session("blueprint", sid=sid)
     bp = s["blueprint"]
     names = {a.id: a.name for a in bp.agents}
     levels = {0: "Read", 1: "Sandbox write", 2: "Network (allowlist)", 3: "External write", 4: "Never"}
@@ -373,8 +479,8 @@ async def blueprint() -> dict:
 
 
 @router.get("/team")
-async def team() -> dict:
-    s = session("blueprint")
+async def team(sid: str | None = SID) -> dict:
+    s = session("blueprint", sid=sid)
     bp = s["blueprint"]
     fired = {ev.agent_id for _, ev in factory().store.events(s.get("run_id") or "")
              if ev.type == "plan" and ev.name == "fire"}
@@ -459,8 +565,7 @@ async def run_events(run_id: str, request: Request, speed: float = 0) -> Streami
     f = factory()
 
     def resolve() -> str | None:
-        s = f.session or {}
-        return s.get("run_id") if run_id == s.get("id") else run_id
+        return f.sessions[run_id].get("run_id") if run_id in f.sessions else run_id
 
     def sse(seq: int, ev: TraceEvent) -> str:
         return f"id: {seq}\nevent: trace\ndata: {json.dumps(asdict(ev), default=str)}\n\n"
@@ -498,8 +603,8 @@ LADDER = {0: "read", 1: "sandbox write", 2: "network (allowlist)", 3: "external 
 
 
 @router.get("/build")
-async def build() -> dict:
-    f, s = factory(), session()
+async def build(sid: str | None = SID) -> dict:
+    f, s = factory(), session(sid=sid)
     tools = sorted(f.registry.tools.values(), key=lambda t: (t.spec.level, t.spec.name))
     return {"log": s["log"],
             "ladder": [{"tool": t.spec.name, "level": t.spec.level, "scope": LADDER.get(t.spec.level, ""),
@@ -509,9 +614,9 @@ async def build() -> dict:
 
 
 @router.get("/build/events")
-async def build_events(request: Request) -> StreamingResponse:
-    """SSE of build-log lines (`event: log`) for the current session until it is done or failed."""
-    s = session()
+async def build_events(request: Request, sid: str | None = SID) -> StreamingResponse:
+    """SSE of build-log lines (`event: log`) for a session until it is done, failed or cancelled."""
+    s = session(sid=sid)
 
     async def stream():
         i = 0
@@ -519,7 +624,7 @@ async def build_events(request: Request) -> StreamingResponse:
             for line in s["log"][i:]:
                 yield f"event: log\ndata: {json.dumps(line)}\n\n"
             i = len(s["log"])
-            if s["status"] in ("done", "failed"):
+            if s["status"] in ("done", "failed", "cancelled"):
                 return
             await asyncio.sleep(0.5)
 
@@ -548,8 +653,8 @@ async def answer_approval(aid: str, body: ApprovalIn) -> dict:
 # --- outputs, evals, fleet --------------------------------------------------
 
 @router.get("/outputs")
-async def outputs() -> list:
-    f, s = factory(), session("run_id")
+async def outputs(sid: str | None = SID) -> list:
+    f, s = factory(), session("run_id", sid=sid)
     out = []
     if s.get("output"):
         out.append({"kind": "doc", "title": "Final deliverable", "by": "manager", "detail": s["output"][:160],
@@ -569,8 +674,8 @@ async def outputs() -> list:
 
 
 @router.get("/evals")
-async def evals() -> dict:
-    f, s = factory(), session("report")
+async def evals(sid: str | None = SID) -> dict:
+    f, s = factory(), session("report", sid=sid)
     rep = s["report"]
     cats: dict[str, dict] = {}
     for r in rep.results:
@@ -585,41 +690,13 @@ async def evals() -> dict:
         "categories": list(cats.values()),
         "iterations": [{"v": f"v{v['version']}", "score": round(v["score"], 3), "cost": 0.0,
                         "change": "baseline" if v["version"] == 1 else "hillclimb candidate", "kept": v["promoted"]}
-                       for v in f.history.versions(s["id"])],
+                       for v in (f.history.versions(s["team"]) if s.get("team") else [])],
         "promotion": "Auto-promote when the score improves on the full suite (self-improve spends at most 15% of the brief).",
         "team_changes": changes,
         "failures": [{"id": f"f{i}", "case": r.case.description, "agent": "team", "expected": r.case.check,
                       "got": r.detail or f"score {r.score:.2f}", "trace": []}
                      for i, r in enumerate(rep.results) if r.score < 1],
     }
-
-
-def _teams(f: Factory) -> list[str]:
-    # shortcut: reads the evals history table directly; move to an evals listing method if one appears
-    return [r[0] for r in f.history.db.execute("SELECT brief_id FROM eval_versions GROUP BY brief_id ORDER BY MAX(ts) DESC")]
-
-
-@router.get("/fleet")
-async def fleet() -> dict:
-    f = factory()
-    teams = _teams(f)
-    if not teams:
-        raise HTTPException(404, "nothing deployed yet")
-    rows = []
-    for t in teams:
-        vs = f.history.versions(t)
-        cur = next((v for v in vs if v["promoted"]), vs[-1])
-        cfg = cur["config"]
-        rows.append({"id": t, "name": cfg.get("brief", t)[:48], "version": f"v{cur['version']}",
-                     "agents": len(cfg.get("agents", [])), "trigger": " + ".join(x["type"] for x in cfg.get("triggers", [])),
-                     "health": "healthy" if cur["score"] >= 0.6 else "degraded", "runs7d": len(vs),
-                     "success": round(cur["score"], 2), "cost7d": 0.0,
-                     "last": datetime.fromtimestamp(vs[-1]["ts"] / 1000).strftime("%b %d %H:%M")})
-    vs = f.history.versions(teams[0])
-    return {"agents": rows, "templates": [],
-            "versions": [{"v": f"v{v['version']}", "when": datetime.fromtimestamp(v["ts"] / 1000).strftime("%b %d %H:%M"),
-                          "score": round(v["score"], 3), "note": "baseline" if v["version"] == 1 else "candidate",
-                          "current": v["promoted"]} for v in reversed(vs)]}
 
 
 # --- memory, data -------------------------------------------------------------
@@ -708,17 +785,3 @@ async def data() -> dict:
                       "oldest": datetime.fromtimestamp(oldest / 1000).strftime("%b %d") if oldest else "—",
                       "next_purge": "daily", "memories": "kept forever (vault + LanceDB)", "outputs": "kept"},
     }
-
-
-class RollbackIn(BaseModel):
-    version: str
-
-
-@router.post("/fleet/{team}/rollback")
-async def rollback(team: str, body: RollbackIn) -> dict:
-    """Promote an older version again by re-recording it as the newest promoted version."""
-    h = factory().history
-    old = next((v for v in h.versions(team) if f"v{v['version']}" == body.version or str(v["version"]) == body.version), None)
-    if not old:
-        raise HTTPException(404, "no such team version")
-    return {"team": team, "version": f"v{h.record(team, old['config'], old['score'], promote=True)}", "from": body.version}

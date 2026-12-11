@@ -77,7 +77,7 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         team = c.get("/api/team").json()
         assert {a["name"] for a in team["agents"]} >= {"Manager", "Scout", "Forge", "Critic"}
 
-        assert c.post("/api/blueprint/approve").json()["status"] == "running"
+        assert c.post("/api/blueprint/approve").json()["status"] == "queued"
         s = wait(c, "done", "failed")
         assert s["status"] == "done", s
 
@@ -91,8 +91,8 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert ev["iterations"][0]["kept"] and ev["categories"][0]["pass"] == 1
         assert len(ev["iterations"]) == 4  # baseline + 3 hillclimb rounds without gain (patience 3)
         fleet = c.get("/api/fleet").json()
-        assert fleet["agents"][0]["id"] == sid and len(fleet["versions"]) == 4
-        assert c.post(f"/api/fleet/{sid}/rollback", json={"version": "v1"}).json()["version"] == "v5"
+        assert fleet["agents"][0]["id"] == s["team"] and len(fleet["versions"]) == 4 and len(fleet["templates"]) == 8
+        assert c.post(f"/api/fleet/{s['team']}/rollback", json={"version": "v1"}).status_code == 403  # local only
         snap = c.get("/api/budget").json()
         assert snap["briefs"][s["run_id"]]["spent"] > 0 and snap["spent"] >= sum(sp["tokens"] for sp in trace["spans"])
         assert {x["how"] for x in snap["savings"]} >= {"prompt caching"}
@@ -102,6 +102,37 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert c.get("/api/build/events").text.count("event: log") == len(build["log"])
         data = c.get("/api/data").json()
         assert data["retention"]["traces_count"] > 0 and "sk-proj" not in data["redaction"]["after"]
+
+        tid = c.post("/api/briefs", json={"template": "sql-analyst", "text": "Top 3 genres"}).json()["session_id"]
+        assert c.get("/api/blueprint", params={"session": tid}).json()["success"][0] == "Shows the SQL"
+        assert c.post(f"/api/briefs/{tid}/cancel").json()["status"] == "cancelled"
+        assert [b["id"] for b in c.get("/api/briefs").json()] == [tid, sid]
+        assert c.get("/api/briefs/current", params={"session": sid}).json()["status"] == "done"
+        assert c.post("/api/briefs", json={"template": "nope"}).status_code == 400
+
+        lan = c.get("/api/health", headers={"Origin": "http://172.30.179.211:5173"})
+        assert lan.headers["access-control-allow-origin"] == "http://172.30.179.211:5173"
+        assert "access-control-allow-origin" not in c.get("/api/health", headers={"Origin": "http://evil.com"}).headers
+
+
+def test_briefs_queue_and_cancel(tmp_path, monkeypatch):
+    monkeypatch.setattr(live.providers, "from_settings", lambda: (Scripted(), "m"))
+
+    async def go():
+        f = live.Factory(tmp_path)
+        f.slots = asyncio.Semaphore(1)
+        await f.slots.acquire()  # another brief holds the only slot
+        s = f.new_session("x", "ui")
+        await f.plan(s)
+        s["task"] = f.spawn(f.run(s))
+        await asyncio.sleep(0.01)
+        assert s["status"] == "queued"
+        f.cancel(s)
+        await asyncio.sleep(0.01)
+        assert s["status"] == "cancelled" and s["task"].cancelled()
+        f.slots.release()
+        assert not f.slots.locked()
+    asyncio.run(go())
 
 
 def test_approvals_first_answer_wins(tmp_path, monkeypatch):

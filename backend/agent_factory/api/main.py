@@ -33,10 +33,14 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Agent Factory", version="0.1.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_methods=["*"], allow_headers=["*"],  # Vite dev server or a Windows browser
-                   allow_origins=[f"http://{h}:{p}" for h in ("localhost", "127.0.0.1") for p in (8790, 5173)])
-app.include_router(live.router)  # both before the SPA catch-all below
+# The UI is normally served from this same origin; CORS covers the Vite dev server and a Windows browser that opens
+# the WSL IP (e.g. http://172.30.x.x:5173): loopback and private-LAN hosts on the UI/API ports only.
+PRIVATE_ORIGIN = (r"https?://(localhost|127(\.\d+){3}|\[::1\]|10(\.\d+){3}|192\.168(\.\d+){2}"
+                  r"|172\.(1[6-9]|2\d|3[01])(\.\d+){2})(:(8790|5173))?")
+app.add_middleware(CORSMiddleware, allow_methods=["*"], allow_headers=["*"], allow_origin_regex=PRIVATE_ORIGIN)
+app.include_router(live.router)  # all before the SPA catch-all below
 app.include_router(live.scheduler_router)
+app.include_router(live.fleet_router)
 
 
 class SettingsIn(BaseModel):
