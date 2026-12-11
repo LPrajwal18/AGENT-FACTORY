@@ -7,6 +7,7 @@ from agent_factory.api import main
 def test_api_and_settings_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "LOCAL_DIR", tmp_path)
     monkeypatch.setattr(main, "SETTINGS_FILE", tmp_path / "settings.json")
+    main.TRUSTED.add("testclient")  # TestClient's host stands in for this PC
     c = TestClient(main.app)
 
     assert c.get("/api/health").json()["ok"] is True

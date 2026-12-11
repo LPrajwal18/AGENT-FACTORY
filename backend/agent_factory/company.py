@@ -351,7 +351,7 @@ def make_company_router(company: Company) -> APIRouter:
     r = APIRouter(prefix="/api/team")
 
     def local(req: Request) -> None:
-        if not req.client or req.client.host not in LOCAL:
+        if not (req.scope.get("af_trusted") or (req.client and req.client.host in LOCAL)):
             raise HTTPException(403, "team changes accept local requests only")
 
     def known(eid: str) -> None:

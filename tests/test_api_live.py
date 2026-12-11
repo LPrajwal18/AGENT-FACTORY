@@ -54,6 +54,7 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
     inbox = tmp_path / "inbox"
     inbox.mkdir()
     (inbox / "notes.md").write_text("# Notes\n\nRock is our top genre.")
+    main.TRUSTED.add("testclient")  # TestClient's host stands in for this PC
     with TestClient(main.app) as c:
         f = live.factory()
         f.memory.embed = fake_embed
@@ -68,7 +69,7 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert "memory_recall" in f.registry.tools
         assert c.get("/api/budget").json()["phase"] in ("build", "normal")
         assert c.get("/api/runs/latest").status_code == 404 and c.get("/api/blueprint").status_code == 404
-        assert c.get("/api/schedules").status_code == 403  # scheduler router mounted; local-only, testclient isn't
+        assert c.get("/api/schedules").status_code == 200  # scheduler router mounted
 
         sid = c.post("/api/briefs", json={"text": "build me a thing"}).json()["session_id"]
         wait(c, "awaiting approval")
@@ -86,8 +87,13 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert team["org"]["agents"][0]["name"] == "CEO" and team["hiring_log"][-1]["action"] == "hire"
         assert {e["id"] for e in c.get("/api/team/roster").json()} == roster
         assert all(e["runs"] >= 1 for e in team["roster"])
-        assert c.post("/api/team/review").status_code == 403  # company router mounted; local-only
+        main.TRUSTED.discard("testclient")  # now a LAN host: every state change is refused
+        assert c.post("/api/team/review").status_code == 403  # company router mounted
         assert c.post("/api/connectors/github", json={"token": "x"}).status_code == 403  # connect router mounted
+        assert c.post(f"/api/fleet/{s['team']}/rollback", json={"version": "v1"}).status_code == 403
+        assert c.post("/api/settings", json={"provider": "openai"}).status_code == 403
+        assert c.get("/api/team/roster").status_code == 200  # reads stay open
+        main.TRUSTED.add("testclient")
 
         trace = c.get("/api/runs/latest").json()
         assert trace["run_id"] == s["run_id"] and trace["totals"]["tokens"] > 0 and trace["approval"] is None
@@ -100,7 +106,6 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert len(ev["iterations"]) == 4  # baseline + 3 hillclimb rounds without gain (patience 3)
         fleet = c.get("/api/fleet").json()
         assert fleet["agents"][0]["id"] == s["team"] and len(fleet["versions"]) == 4 and len(fleet["templates"]) == 8
-        assert c.post(f"/api/fleet/{s['team']}/rollback", json={"version": "v1"}).status_code == 403  # local only
         snap = c.get("/api/budget").json()
         assert snap["briefs"][s["run_id"]]["spent"] > 0 and snap["spent"] >= sum(sp["tokens"] for sp in trace["spans"])
         assert {x["how"] for x in snap["savings"]} >= {"prompt caching"}

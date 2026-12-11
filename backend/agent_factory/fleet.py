@@ -230,7 +230,7 @@ def make_fleet_router(fleet: Fleet) -> APIRouter:
     r = APIRouter(prefix="/api/fleet")
 
     def local(req: Request) -> None:
-        if not req.client or req.client.host not in LOCAL:
+        if not (req.scope.get("af_trusted") or (req.client and req.client.host in LOCAL)):
             raise HTTPException(403, "fleet changes accept local requests only")
 
     def known(tid: str) -> None:

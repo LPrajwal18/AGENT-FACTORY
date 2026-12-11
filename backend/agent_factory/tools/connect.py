@@ -64,7 +64,7 @@ def make_connect_router(store: MemoryStore | None = None) -> APIRouter:
     r = APIRouter(prefix="/api/connectors")
 
     def local(req: Request) -> None:
-        if not req.client or req.client.host not in LOCAL:
+        if not (req.scope.get("af_trusted") or (req.client and req.client.host in LOCAL)):
             raise HTTPException(403, "connectors accept local requests only")
 
     def callback_uri(req: Request) -> str:

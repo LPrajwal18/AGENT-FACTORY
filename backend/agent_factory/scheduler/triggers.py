@@ -16,7 +16,7 @@ def make_router(scheduler: Scheduler) -> APIRouter:
     r = APIRouter(prefix="/api")
 
     def local(req: Request) -> None:
-        if not req.client or req.client.host not in LOCAL:
+        if not (req.scope.get("af_trusted") or (req.client and req.client.host in LOCAL)):
             raise HTTPException(403, "triggers accept local requests only")
 
     @r.post("/triggers/chat", status_code=202)

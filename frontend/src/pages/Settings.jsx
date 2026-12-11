@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { PageHead, Card, Icon, Pill, toast, post } from '../ui.jsx'
+import { PageHead, Card, Icon, Pill, toast, post, AUTH } from '../ui.jsx'
 
 const NAMES = { google: 'Google (Gmail, Drive, Docs, Sheets)', github: 'GitHub', slack: 'Slack' }
 const ICONS = { google: 'mail', github: 'github', slack: 'slack' }
@@ -33,7 +33,7 @@ function Connectors() {
 
   const call = async (id, method, url, body) => {
     setBusy(id); setMsg((m) => ({ ...m, [id]: '' }))
-    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).catch(() => null)
+    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', ...AUTH }, body: body && JSON.stringify(body) }).catch(() => null)
     const d = r && await r.json().catch(() => ({}))
     setBusy('')
     if (!r?.ok) { setMsg((m) => ({ ...m, [id]: d?.detail || 'Could not reach the server' })); return null }

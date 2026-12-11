@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import live
+from .guard import LOOPBACK, Guard, default_gateway, lan_token
 from .mock_session import PROVIDERS, SESSION
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,6 +39,9 @@ app = FastAPI(title="Agent Factory", version="0.1.0", lifespan=lifespan)
 PRIVATE_ORIGIN = (r"https?://(localhost|127(\.\d+){3}|\[::1\]|10(\.\d+){3}|192\.168(\.\d+){2}"
                   r"|172\.(1[6-9]|2\d|3[01])(\.\d+){2})(:(8790|5173))?")
 app.add_middleware(CORSMiddleware, allow_methods=["*"], allow_headers=["*"], allow_origin_regex=PRIVATE_ORIGIN)
+TRUSTED = LOOPBACK | ({gw} if (gw := default_gateway()) else set())
+app.add_middleware(Guard, trusted=TRUSTED,
+                   token=lan_token(LOCAL_DIR) if os.environ.get("AGENT_FACTORY_ALLOW_LAN") == "1" else None)
 app.include_router(live.router)  # all before the SPA catch-all below
 app.include_router(live.scheduler_router)
 app.include_router(live.fleet_router)

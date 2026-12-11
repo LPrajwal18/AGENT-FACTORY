@@ -124,9 +124,14 @@ export function useSSE(url, handlers) {
 
 export const ACTIVE = ['planning', 'running', 'evaluating', 'improving']
 
+// LAN access (AGENT_FACTORY_ALLOW_LAN=1): open the UI once with ?token=<.local/lan-token>; it is kept for later visits
+const TOKEN = new URLSearchParams(window.location.search).get('token') || localStorage.getItem('af-token') || ''
+if (TOKEN) localStorage.setItem('af-token', TOKEN)
+export const AUTH = TOKEN ? { 'X-AF-Token': TOKEN } : {}
+
 export async function post(url, body = {}) {
   try {
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...AUTH }, body: JSON.stringify(body) })
     if (r.ok) return await r.json().catch(() => ({}))
     if (r.status === 404 || r.status === 405) return null
     const e = await r.json().catch(() => ({}))
