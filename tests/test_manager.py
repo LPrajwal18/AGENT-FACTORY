@@ -137,6 +137,29 @@ def test_hire_refused_when_budget_runs_out(tmp_path):
     assert any(e.name == "hire.refused" for e in evs) and evs[-1].data["error"]
 
 
+def test_roles_tools_resolve_in_registry():
+    from agent_factory.manager import ROLES
+    from agent_factory.tools import default_registry
+
+    reg = default_registry().tools
+    for role, (_, tools, level) in ROLES.items():
+        for name in tools:
+            assert name in reg, f"{role}: {name} is not a registry tool"
+            assert reg[name].spec.level <= level, f"{role}: {name} needs level {reg[name].spec.level} > {level}"
+
+
+def test_end_to_end_with_real_runtime_and_budget(tmp_path):
+    from agent_factory.budget.governor import Governor
+    from agent_factory.providers import FakeProvider as ScriptedProvider
+    from agent_factory.runtime import hirer
+
+    provider, gov = ScriptedProvider(), Governor(tmp_path / "f.db")
+    m = Manager(provider, "m", hirer(provider, "m", budget=gov), budget=gov, workspace=str(tmp_path))
+    evs = asyncio.run(collect(m.run("build an app")))
+    assert evs[-1].type == "run.end" and evs[-1].data["output"] and not evs[-1].data.get("error")
+    assert {"coding-0", "qa-1", "critic-2"} <= {e.agent_id for e in evs}
+
+
 def test_sdk_team(tmp_path):
     with pytest.raises(ValueError):
         agent("wizard")

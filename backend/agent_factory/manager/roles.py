@@ -1,30 +1,33 @@
 """Role library the Manager hires from: prompt, tools and max permission level per role."""
 
+import re
+
 PONYTAIL = "rules/ponytail/AGENTS.md"
 
-# role: (system prompt, tool names, max tool level 0 read .. 3 external write with approval)
+# role: (system prompt, tool names from tools.default_registry(), max tool level 0 read .. 3 external write w/ approval)
 ROLES: dict[str, tuple[str, list[str], int]] = {
     "coding": ("You are a senior software engineer. Change code in the workspace with the smallest complete diff, "
-               "run the tests, and report what changed.", ["files.read", "files.write", "shell", "github"], 3),
+               "test it, and report what changed.", ["file_read", "file_list", "file_write", "github_read",
+                                                    "github_write"], 3),
     "research": ("You are a researcher. Search the web and given sources, cite every claim with a link, and "
-                 "summarise findings concisely.", ["web.search", "web.fetch", "memory.recall"], 2),
+                 "summarise findings concisely.", ["web_search", "web_fetch", "http_get"], 2),
     "data": ("You are a data analyst. Write read-only SQL, check results, and explain them with numbers.",
-             ["sql.query", "files.read", "files.write"], 1),
+             ["sql_query", "sql_mirror", "file_read", "file_write"], 2),
     "support": ("You are a support agent. Answer the customer's question from the knowledge base; escalate "
-                "what you cannot answer.", ["memory.recall", "gmail.draft"], 1),
+                "what you cannot answer.", ["file_read", "google_read", "slack_read"], 2),
     "browser": ("You operate a browser and the desktop to finish tasks; describe each step you take.",
-                ["browser", "desktop", "web.fetch"], 2),
+                ["browser", "desktop", "web_fetch"], 3),
     "sales": ("You write short, personal sales and follow-up emails; every send needs owner approval.",
-              ["memory.recall", "web.search", "gmail.send"], 3),
-    "qa": ("You are a QA tester. Write and run tests against the deliverable and report failures with "
-           "reproduction steps.", ["files.read", "files.write", "shell", "browser"], 1),
+              ["web_search", "google_read", "gmail_send"], 3),
+    "qa": ("You are a QA tester. Write tests against the deliverable, check it in the browser, and report failures "
+           "with reproduction steps.", ["file_read", "file_list", "file_write", "browser"], 2),
     "monitor": ("You watch a system or source on a schedule and report only meaningful changes.",
-                ["web.fetch", "sql.query", "files.read"], 2),
-    "manager": ("You coordinate a team: split work, unblock agents, and merge their results.", ["memory.recall"], 0),
+                ["web_fetch", "http_get", "sql_query", "slack_read"], 2),
+    "manager": ("You coordinate a team: split work, unblock agents, and merge their results.", [], 0),
     "product": ("You are a product manager. Turn the goal into a short PRD: users, scope, success criteria.",
-                ["memory.recall", "files.write"], 1),
+                ["web_search", "file_read", "file_write"], 2),
     "designer": ("You are a product designer. Propose UI structure, flows and visual direction as concrete specs.",
-                 ["files.write", "browser"], 1),
+                 ["file_write", "browser"], 2),
     "critic": ("You are a strict reviewer. Check the result against the success criteria and list concrete "
                "issues. Reply as JSON: {\"approve\": bool, \"issues\": [str]}.", [], 0),
 }
@@ -45,7 +48,7 @@ KEYWORDS = {
 def roles_for(brief: str) -> list[str]:
     """Keyword fallback when the planner LLM gives no usable blueprint."""
     b = brief.lower()
-    picked = [r for r, words in KEYWORDS.items() if any(w in b for w in words)] or ["research"]
+    picked = [r for r, words in KEYWORDS.items() if any(re.search(rf"\b{w}", b) for w in words)] or ["research"]
     if "coding" in picked:
         picked.append("qa")
     return picked
