@@ -1,6 +1,94 @@
 import { useEffect, useState } from 'react'
 import { PageHead, Card, Icon, Pill, toast, post } from '../ui.jsx'
 
+const NAMES = { google: 'Google (Gmail, Drive, Docs, Sheets)', github: 'GitHub', slack: 'Slack' }
+const ICONS = { google: 'mail', github: 'github', slack: 'slack' }
+const HINT = { github: 'personal access token (repo, read:user)', slack: 'bot token xoxb-…' }
+
+// OAuth redirects back to /?connected=google#/settings or /?connect_error=…#/settings
+function oauthResult() {
+  const q = new URLSearchParams(window.location.search)
+  const r = { ok: q.get('connected'), err: q.get('connect_error') }
+  if (r.ok || r.err) window.history.replaceState(null, '', window.location.pathname + window.location.hash)
+  return r
+}
+
+function Connectors() {
+  const [list, setList] = useState(null)
+  const [denied, setDenied] = useState('')
+  const [input, setInput] = useState({})
+  const [busy, setBusy] = useState('')
+  const [msg, setMsg] = useState({})
+  const load = () => fetch('/api/connectors').then(async (r) => {
+    if (r.status === 403) return setDenied((await r.json()).detail)
+    if (r.ok) setList((await r.json()).connectors)
+  }).catch(() => {})
+  useEffect(() => {
+    const o = oauthResult()
+    if (o.ok) toast(`Connected ${o.ok}`)
+    if (o.err) setMsg({ google: `Google did not connect (${o.err.replace('google_', '')}). Try again.` })
+    load()
+  }, [])
+  if (!list && !denied) return null
+
+  const call = async (id, method, url, body) => {
+    setBusy(id); setMsg((m) => ({ ...m, [id]: '' }))
+    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).catch(() => null)
+    const d = r && await r.json().catch(() => ({}))
+    setBusy('')
+    if (!r?.ok) { setMsg((m) => ({ ...m, [id]: d?.detail || 'Could not reach the server' })); return null }
+    load()
+    return d
+  }
+  const set = (k) => (e) => setInput((i) => ({ ...i, [k]: e.target.value }))
+
+  return (
+    <Card title="Connectors" sub="tokens stay in .local/settings.json"
+      right={list?.some((c) => c.connected) && <button className="btn sm" disabled={!!busy} onClick={async () => {
+        const d = await call('sync', 'POST', '/api/connectors/sync')
+        if (d) toast(`Synced: ${Object.entries(d.results).map(([k, v]) => v.error ? `${k} failed` : `${k} +${v.added}`).join(', ') || 'no sources configured'}`)
+      }}>Sync now</button>}>
+      {denied && <div className="small muted">{denied}. Open the app at http://localhost:8790 on this PC to connect accounts.</div>}
+      <div className="stack" style={{ gap: 12 }}>
+        {list?.map((c) => (
+          <div key={c.id}>
+            <div className="row small">
+              <Icon name={ICONS[c.id]} size={14} /><b>{NAMES[c.id] || c.id}</b>
+              <span className="right">{c.connected ? <Pill tone="ok" dot>{c.account || 'connected'}</Pill> : <Pill>not connected</Pill>}</span>
+            </div>
+            {c.connected ? (
+              <div className="row muted xs" style={{ marginTop: 6 }}>
+                since {c.connected_at}
+                {Object.entries(c.sync).map(([k, v]) => <span key={k} className="tag" title={v.error || ''} style={v.error ? { color: 'var(--err)' } : undefined}>{k} · {v.error ? 'error' : `${v.total} items`}</span>)}
+                <button className="btn sm right" disabled={busy === c.id} onClick={() => call(c.id, 'DELETE', `/api/connectors/${c.id}`).then((d) => d && toast(`Disconnected ${c.id}`))}>Disconnect</button>
+              </div>
+            ) : c.id === 'google' ? (
+              c.has_client
+                ? <a className="btn sm primary" style={{ marginTop: 6 }} href="/api/connectors/google/start">Connect Google</a>
+                : <div className="stack" style={{ gap: 6, marginTop: 6 }}>
+                    <input className="input mono" placeholder="OAuth client id (….apps.googleusercontent.com)" value={input.gid || ''} onChange={set('gid')} />
+                    <input className="input mono" type="password" autoComplete="off" placeholder="OAuth client secret" value={input.gsecret || ''} onChange={set('gsecret')} />
+                    <div className="row muted xs">Redirect URI: <span className="mono">{window.location.origin}/api/connectors/google/callback</span>
+                      <button className="btn sm right" disabled={busy === 'google' || !input.gid || !input.gsecret} onClick={() => call('google', 'POST', '/api/connectors/google/client', { client_id: input.gid, client_secret: input.gsecret })
+                        .then((d) => d && (setInput((i) => ({ ...i, gsecret: '' })), toast('Google client saved. Click Connect Google.')))}>Save client</button>
+                    </div>
+                  </div>
+            ) : (
+              <div className="row" style={{ marginTop: 6 }}>
+                <input className="input mono" type="password" autoComplete="off" placeholder={HINT[c.id]} value={input[c.id] || ''} onChange={set(c.id)} />
+                <button className="btn sm" disabled={busy === c.id || !input[c.id]} onClick={() => call(c.id, 'POST', `/api/connectors/${c.id}`, { token: input[c.id] })
+                  .then((d) => d && (setInput((i) => ({ ...i, [c.id]: '' })), toast(`Connected ${d.account}`)))}>Connect</button>
+              </div>
+            )}
+            {msg[c.id] && <div className="small" style={{ marginTop: 6, color: 'var(--err)' }}>{msg[c.id]}</div>}
+          </div>
+        ))}
+        {msg.sync && <div className="small" style={{ color: 'var(--err)' }}>{msg.sync}</div>}
+      </div>
+    </Card>
+  )
+}
+
 export default function Settings() {
   const [providers, setProviders] = useState([])
   const [saved, setSaved] = useState(null)
@@ -76,6 +164,7 @@ export default function Settings() {
         </div>
 
         <div className="stack">
+          <Connectors />
           <Card title="Workspace defaults">
             <div className="kv small">
               <span className="k">Execution</span><span>Local processes (no Docker)</span>
