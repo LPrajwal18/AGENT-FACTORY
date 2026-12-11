@@ -14,7 +14,7 @@ import os
 import time
 import uuid
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -163,6 +163,7 @@ class Factory:
         self.sessions: dict[str, dict[str, Any]] = {}  # insertion order: newest last
         self.slots = asyncio.Semaphore(int(read_settings().get("max_concurrent") or 2))
         self.approvals: dict[str, dict[str, Any]] = {}
+        self.sleep = asyncio.sleep  # tests skip the wait for tomorrow
         self.subs: dict[str, set[asyncio.Queue]] = {}  # run_id -> SSE listeners for streamed text
         self.watcher: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
@@ -298,16 +299,33 @@ class Factory:
         return s
 
     async def plan(self, s: dict) -> None:
-        try:
-            provider, model = providers.from_settings()
-            self.log(s, "step", "manager", f"Planning with {provider.id} · {model}")
-            bp, _ = await plan(s["brief"], self.metered(s, provider, "manager"), model)
-            s.update(blueprint=bp, status="awaiting approval")
-            self.log(s, "ok", "manager", f"Blueprint bp-{bp.version}: {len(bp.agents)} agents, {len(bp.edges)} handoffs, "
-                                         f"{len(bp.success_criteria)} success criteria, budget {bp.budget:,} tokens")
-        except Exception as e:
-            s.update(status="failed", error=str(e))
-            self.log(s, "err", "manager", f"Planning failed: {e}")
+        while True:
+            try:
+                provider, model = providers.from_settings()
+                self.log(s, "step", "manager", f"Planning with {provider.id} · {model}")
+                bp, _ = await plan(s["brief"], self.metered(s, provider, "manager"), model)
+                s.update(blueprint=bp, status="awaiting approval")
+                self.log(s, "ok", "manager", f"Blueprint bp-{bp.version}: {len(bp.agents)} agents, {len(bp.edges)} "
+                                             f"handoffs, {len(bp.success_criteria)} success criteria, budget {bp.budget:,} tokens")
+                return
+            except Exception as e:
+                s.update(status="failed", error=str(e))
+                self.log(s, "err", "manager", f"Planning failed: {e}")
+            if not await self.wait_for_tomorrow(s):
+                return
+            s["status"] = "planning"
+
+    async def wait_for_tomorrow(self, s: dict) -> bool:
+        """A brief the daily cap refused (normal phase, after 18 Dec) is re-queued for the next day instead of failing.
+        True when it should start again (not cancelled meanwhile)."""
+        if s["status"] != "failed" or "daily cap" not in (s.get("error") or ""):
+            return False
+        now = self.governor.now()
+        tomorrow = datetime.combine(now.date() + timedelta(days=1), dtime())
+        s.update(status="queued", error=None, until=tomorrow.isoformat(timespec="minutes"))
+        self.log(s, "warn", "budget", f"Daily token cap reached: re-queued for {tomorrow:%b %d %H:%M}")
+        await self.sleep((tomorrow - now).total_seconds())
+        return s["status"] == "queued"
 
     def manager(self, provider, model: str) -> Manager:
         hire = hirer(provider, model, tools=list(self.registry.tools.values()), budget=self.governor,
@@ -339,12 +357,15 @@ class Factory:
         """Queued until one of `max_concurrent` slots is free. Each Manager run (and each hillclimb candidate) has
         its own brief budget on the governor, and the session's planning/eval calls have theirs, so briefs that
         run at the same time never spend each other's tokens."""
-        s["status"] = "queued"
-        self.log(s, "info", "factory", "Queued: waiting for a free slot" if self.slots.locked() else "Starting")
-        async with self.slots:
-            if s["status"] == "queued":
-                s["status"] = "running"
-                await self._run(s)
+        while True:
+            s["status"] = "queued"
+            self.log(s, "info", "factory", "Queued: waiting for a free slot" if self.slots.locked() else "Starting")
+            async with self.slots:
+                if s["status"] == "queued":
+                    s["status"] = "running"
+                    await self._run(s)
+            if not await self.wait_for_tomorrow(s):
+                return
 
     async def _run(self, s: dict) -> None:
         bp = s["blueprint"]

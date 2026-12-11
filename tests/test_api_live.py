@@ -165,3 +165,32 @@ def test_approvals_first_answer_wins(tmp_path, monkeypatch):
         assert (await live.answer_approval(aid, live.ApprovalIn(approved=True)))["approved"]
         assert await task and not f.approvals
     asyncio.run(go())
+
+
+def test_daily_cap_requeues_brief_for_tomorrow(tmp_path, monkeypatch):
+    from datetime import datetime
+    calls = []
+
+    def settings():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("budget: daily cap reached; work queues until tomorrow")
+        return Scripted(), "m"
+
+    monkeypatch.setattr(live.providers, "from_settings", settings)
+    f = live.Factory(tmp_path)
+    f.governor.now = lambda: datetime(2026, 12, 20, 22, 0)
+    slept = []
+
+    async def sleep(sec):
+        slept.append(sec)
+
+    f.sleep = sleep
+    s = f.new_session("weekly report", "test")
+    asyncio.run(f.plan(s))
+    assert s["status"] == "awaiting approval" and slept == [7200] and s["until"] == "2026-12-21T00:00"
+    assert any("re-queued" in line["msg"] for line in s["log"])
+
+    s = f.new_session("other", "test")
+    s.update(status="failed", error="provider down")
+    assert not asyncio.run(f.wait_for_tomorrow(s)) and s["status"] == "failed"  # other failures still fail
