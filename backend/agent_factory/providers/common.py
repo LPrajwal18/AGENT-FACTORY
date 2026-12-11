@@ -1,0 +1,67 @@
+"""Helpers shared by the vendor clients: errors, SSE parsing, tool names, pricing."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, AsyncIterator
+
+import httpx
+
+from ..interfaces import ToolSpec, Usage
+
+
+class ProviderError(Exception):
+    """Vendor call failed. Never carries the API key."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(f"provider error {status}: {detail[:300]}")
+        self.status = status
+
+
+async def sse(client: httpx.AsyncClient, url: str, headers: dict, body: dict) -> AsyncIterator[dict[str, Any]]:
+    """POST and yield each `data:` JSON payload of a server-sent event stream."""
+    async with client.stream("POST", url, headers=headers, json=body) as resp:
+        if resp.status_code >= 400:
+            raise ProviderError(resp.status_code, (await resp.aread()).decode(errors="replace"))
+        async for line in resp.aiter_lines():
+            if line.startswith("data:") and (data := line[5:].strip()) and data != "[DONE]":
+                yield json.loads(data)
+
+
+def safe_name(name: str) -> str:
+    """Vendors allow only [a-zA-Z0-9_-]{1,64} in tool names; ours use dots."""
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", name)[:64]
+
+
+def tool_names(tools: list[ToolSpec] | None) -> dict[str, str]:
+    """Vendor-safe name -> our name."""
+    return {safe_name(t.name): t.name for t in tools or []}
+
+
+def parse_args(raw: str) -> dict[str, Any]:
+    try:
+        args = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        return {"_raw": raw}  # surfaced to the tool so the model sees its malformed call
+    return args if isinstance(args, dict) else {"_raw": raw}
+
+
+# USD per 1M tokens: (input, cached input, output).
+# shortcut: list prices copied by hand Dec 2026; update when vendors change prices or fetch them per model.
+PRICES: dict[str, tuple[float, float, float]] = {
+    "claude-sonnet-4-5": (3, 0.3, 15), "claude-opus-4-1": (15, 1.5, 75), "claude-haiku-4-5": (1, 0.1, 5),
+    "gpt-5": (1.25, 0.125, 10), "gpt-5-mini": (0.25, 0.025, 2), "o4-mini": (1.1, 0.275, 4.4),
+    "gemini-2.5-pro": (1.25, 0.31, 10), "gemini-2.5-flash": (0.3, 0.075, 2.5),
+    "deepseek-chat": (0.28, 0.028, 0.42), "deepseek-reasoner": (0.28, 0.028, 0.42),
+    "qwen3-max": (1.2, 0.24, 6), "qwen3-coder-plus": (1, 0.1, 5),
+    "anthropic/claude-sonnet-4.5": (3, 0.3, 15), "openai/gpt-5": (1.25, 0.125, 10),
+    "qwen/qwen3-coder": (0.22, 0.22, 0.95), "deepseek/deepseek-r1": (0.4, 0.4, 2),
+}
+
+
+def priced(model: str, usage: Usage) -> Usage:
+    p_in, p_cached, p_out = PRICES.get(model, (0, 0, 0))
+    fresh = usage.input_tokens - usage.cached_tokens
+    usage.cost_usd = (fresh * p_in + usage.cached_tokens * p_cached + usage.output_tokens * p_out) / 1e6
+    return usage
