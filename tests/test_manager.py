@@ -1,10 +1,8 @@
 import asyncio
 import json
 
-import pytest
-
 from agent_factory.interfaces import BudgetDecision, ChatResult, TraceEvent, Usage
-from agent_factory.manager import Manager, Team, agent, build
+from agent_factory.manager import Manager, build
 
 PLAN = {"team": [{"role": "research", "name": "Scout", "task": "find sources"},
                  {"role": "coding", "name": "Builder", "task": "build page", "after": ["Scout"]},
@@ -163,14 +161,3 @@ def test_end_to_end_with_real_runtime_and_budget(tmp_path):
     evs = asyncio.run(collect(m.run("build an app")))
     assert evs[-1].type == "run.end" and evs[-1].data["output"] and not evs[-1].data.get("error")
     assert {"coding-0", "qa-1", "critic-2"} <= {e.agent_id for e in evs}
-
-
-def test_sdk_team(tmp_path):
-    with pytest.raises(ValueError):
-        agent("wizard")
-    team = Team("digest", [agent("research", "Scout", prompt="custom", tools=[]),
-                           agent("coding", "Builder", after=["Scout"])], criteria=["links work"])
-    bp = team.blueprint()
-    assert bp.agents[0].system_prompt == "custom" and bp.agents[0].tools == [] and bp.edges == [["research-0", "coding-1"]]
-    evs = asyncio.run(collect(team.run(Manager(FakeProvider(), "m", FakeAgent, workspace=str(tmp_path)))))
-    assert evs[-1].type == "run.end" and evs[-1].data["output"]

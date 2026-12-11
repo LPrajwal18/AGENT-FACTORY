@@ -2,7 +2,6 @@
 
 from .blueprint import Blueprint, build, plan
 from .roles import ROLES
-from .sdk import Team, agent
 from .team import Manager
 
-__all__ = ["Blueprint", "Manager", "ROLES", "Team", "agent", "build", "plan"]
+__all__ = ["Blueprint", "Manager", "ROLES", "build", "plan"]
