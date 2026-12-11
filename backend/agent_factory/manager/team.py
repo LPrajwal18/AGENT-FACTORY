@@ -15,7 +15,7 @@ from typing import AsyncIterator, Awaitable, Callable
 from agent_factory.interfaces import (Agent, AgentSpec, BudgetGovernor, ChatResult, Message, Provider, RunContext,
                                       TraceEvent, Usage)
 
-from .blueprint import DEFAULT_BUDGET, Blueprint, hire_spec, parse_json, plan
+from .blueprint import DEFAULT_BUDGET, Blueprint, _list, hire_spec, parse_json, plan
 
 Hire = Callable[[AgentSpec], Agent]  # runtime: AgentSpec -> runnable Agent
 Scorer = Callable[[str, str, list[str]], Awaitable[tuple[float, Usage]]]  # (task, output, criteria) -> (0..1, usage)
@@ -46,10 +46,12 @@ class Manager:
     async def plan(self, brief: str) -> Blueprint:
         return (await plan(brief, self.provider, self.model, cap=self.cap))[0]
 
-    async def run(self, brief: str, blueprint: Blueprint | None = None) -> AsyncIterator[TraceEvent]:
-        """Stream every TraceEvent of the run; the last one is `run.end` with data["output"]."""
+    async def run(self, brief: str, blueprint: Blueprint | None = None, *,
+                  staff: Callable[[Blueprint], Blueprint] | None = None) -> AsyncIterator[TraceEvent]:
+        """Stream every TraceEvent of the run; the last one is `run.end` with data["output"].
+        `staff` rewrites the (planned) blueprint before anyone is hired, e.g. to seat roster employees."""
         q: asyncio.Queue[TraceEvent | None] = asyncio.Queue()
-        task = asyncio.create_task(_Run(self, uuid.uuid4().hex[:12], q.put_nowait).go(brief, blueprint))
+        task = asyncio.create_task(_Run(self, uuid.uuid4().hex[:12], q.put_nowait).go(brief, blueprint, staff))
         task.add_done_callback(lambda _: q.put_nowait(None))
         try:
             while (ev := await q.get()) is not None:
@@ -105,10 +107,11 @@ class _Run:
         self.charge(res, "replan" if feedback else "plan", t0)
         return bp
 
-    async def go(self, brief: str, bp: Blueprint | None) -> None:
+    async def go(self, brief: str, bp: Blueprint | None, staff=None) -> None:
         self.emit("run.start", data={"brief": brief})
         try:
             bp = bp or await self.replan(brief)
+            bp = staff(bp) if staff else bp
             self.budget = bp.budget
             self.slices = {a.id: a.token_slice for a in bp.agents if a.token_slice}
             self.open_brief()
@@ -178,7 +181,7 @@ class _Run:
 
     @staticmethod
     def task_for(bp: Blueprint, aid: str, outputs: dict[str, str], edges) -> str:
-        ups = [outputs[f] for f, t in edges if t == aid]
+        ups = [outputs[f] for f, t in edges if t == aid and f in outputs]  # a cycle runs before its inputs exist
         return (bp.tasks.get(aid, bp.brief) + (f"\n\nOverall brief: {bp.brief}" if bp.tasks.get(aid) != bp.brief else "")
                 + ("\n\nInput from teammates:\n" + "\n---\n".join(ups) if ups else ""))
 
@@ -270,12 +273,13 @@ class _Run:
                 break
             verdict = parse_json(reply)
             verdict = verdict if isinstance(verdict, dict) else {"approve": True, "issues": []}
-            self.emit("critic", spec.id, data={"round": rnd, **verdict})
-            if verdict.get("approve") or not verdict.get("issues"):
+            issues = [str(i) for i in _list(verdict.get("issues")) if i]
+            self.emit("critic", spec.id, data={"round": rnd, **verdict, "issues": issues})
+            if verdict.get("approve") or not issues:
                 break
             result = await self.chat("debate", "Revise the result to fix every reviewer issue. If an issue is wrong, "
                                      "keep that part and say why in one line at the end.",
                                      f"Brief: {bp.brief}\nSuccess criteria:\n{criteria}\n\nResult:\n{result}\n\n"
-                                     "Issues:\n" + "\n".join(f"- {i}" for i in verdict["issues"]))
-            self.emit("debate", data={"round": rnd, "issues": verdict["issues"]})
+                                     "Issues:\n" + "\n".join(f"- {i}" for i in issues))
+            self.emit("debate", data={"round": rnd, "issues": issues})
         return result

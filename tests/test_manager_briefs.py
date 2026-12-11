@@ -179,6 +179,15 @@ def test_agent_failure_replans_then_emails(tmp_path):
     assert evs[-1].data["error"] and len(sent) == 1
 
 
+def test_cyclic_plan_runs_and_string_issues_stay_whole(tmp_path):
+    plan = {"team": [{"role": "research", "name": "A", "after": ["B"]}, {"role": "data", "name": "B", "after": ["A"]}]}
+    scripts = {"research": [ChatResult("a")], "data": [ChatResult("b")],
+               "critic": [ChatResult('{"approve": false, "issues": "too short"}')]}
+    evs, _, _, _ = run_brief(tmp_path, plan, scripts)
+    assert not evs[-1].data.get("error") and evs[-1].data["output"] == "revised result"
+    assert [e.data["issues"] for e in evs if e.type == "debate"][0] == ["too short"]
+
+
 def test_templates_cover_role_families_and_validate():
     from agent_factory.manager import TEMPLATES, template, templates
 

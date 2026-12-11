@@ -149,6 +149,18 @@ def test_mid_run_replacement_counts_for_the_employee(tmp_path):
     assert e["runs"] == 2 and e["tokens"] == 450 and len([r for r in c.roster() if r["role"] == "research"]) == 1
 
 
+def test_planning_runs_inside_the_brief(tmp_path):
+    BEHAVIOR.clear()
+    c = company(tmp_path)
+    c.manager.provider = FakeProvider([RuntimeError("planner down")])
+    evs = run(c, None)
+    assert evs[-1].type == "run.end" and "planner down" in evs[-1].data["error"] and c.roster() == []
+    c.manager.provider = FakeProvider()
+    evs = run(c, None, "research the market")
+    assert any(e.type == "llm" and e.name == "plan" for e in evs) and not evs[-1].data.get("error")
+    assert c.roster() and not c.busy
+
+
 def test_fleet_deploys_roster_staffed_teams(tmp_path):
     BEHAVIOR.clear()
     c = company(tmp_path)

@@ -179,18 +179,25 @@ class Company:
     # --- running --------------------------------------------------------------
     async def run(self, brief: str, bp: Blueprint | None = None) -> AsyncIterator[TraceEvent]:
         """Staff from the roster, run through the Manager, and book every employee's outcome."""
-        bp = bp or await self.manager.plan(brief)
-        staffed = self.staff(bp)
-        roster_ids = {a.id for a in staffed.agents}
-        self.busy |= roster_ids
+        staffed: list[Blueprint] = []
+        roster_ids: set[str] = set()
         book: dict[str, dict[str, Any]] = {}
+
+        def staff(plan: Blueprint) -> Blueprint:  # inside the run, so planning is charged and a planner crash ends it
+            staffed.append(self.staff(plan))
+            roster_ids.update(a.id for a in staffed[0].agents)
+            self.busy |= roster_ids
+            return staffed[0]
+
         try:
-            async for ev in self.manager.run(brief, staffed):
-                self._observe(ev, roster_ids, book, staffed)
+            async for ev in self.manager.run(brief, bp, staff=staff):
+                if staffed:
+                    self._observe(ev, roster_ids, book, staffed[0])
                 yield ev
         finally:
             self.busy -= roster_ids
-            self._settle(book, staffed)
+            if staffed:
+                self._settle(book, staffed[0])
 
     @staticmethod
     def _base(agent_id: str, roster_ids: set[str]) -> str | None:
