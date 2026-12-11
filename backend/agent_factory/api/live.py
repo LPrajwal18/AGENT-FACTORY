@@ -260,6 +260,7 @@ class Factory:
             return
         s["status"] = "cancelled"
         self.log(s, "warn", "factory", "Cancelled by the owner")
+        self.end_trace(s)
         if s.get("task"):
             s["task"].cancel()
         if rid := s.get("run_id"):
@@ -312,8 +313,14 @@ class Factory:
                 s.update(status="failed", error=str(e))
                 self.log(s, "err", "manager", f"Planning failed: {e}")
             if not await self.wait_for_tomorrow(s):
-                return
+                return self.end_trace(s)
             s["status"] = "planning"
+
+    def end_trace(self, s: dict) -> None:
+        """Planning, eval and hillclimb calls are traced under the session id; close it so it doesn't show as running."""
+        if self.store.events(s["id"]):
+            data = {"error": s.get("error") or s["status"]} if s["status"] in ("failed", "cancelled") else {}
+            self.store.append(TraceEvent(s["id"], "run.end", "factory", now_ms(), data=data))
 
     async def wait_for_tomorrow(self, s: dict) -> bool:
         """A brief the daily cap refused (normal phase, after 18 Dec) is re-queued for the next day instead of failing.
@@ -365,7 +372,7 @@ class Factory:
                     s["status"] = "running"
                     await self._run(s)
             if not await self.wait_for_tomorrow(s):
-                return
+                return self.end_trace(s)
 
     async def _run(self, s: dict) -> None:
         bp = s["blueprint"]

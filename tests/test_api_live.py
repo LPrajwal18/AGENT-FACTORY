@@ -93,6 +93,11 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert c.post("/api/blueprint/approve").json()["status"] == "queued"
         s = wait(c, "done", "failed")
         assert s["status"] == "done", s
+        for _ in range(40):  # the session's own trace (planning, evals, hillclimb) closes right after "done"
+            if all(r["status"] != "running" for r in c.get("/api/runs").json()):
+                break
+            time.sleep(0.05)
+        assert {r["run_id"]: r["status"] for r in c.get("/api/runs").json()}.get(sid) == "ok"
         team = c.get("/api/team").json()  # staffed from the company roster: employee ids, org and hiring log
         roster = {e["id"] for e in team["roster"]}
         assert roster and {a["id"] for a in team["agents"][1:]} <= roster
