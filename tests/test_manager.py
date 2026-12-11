@@ -150,7 +150,7 @@ def test_fire_and_restaff_by_score(tmp_path):
     evs = asyncio.run(collect(m.run("x")))
     names = [(e.name, e.agent_id) for e in evs if e.type == "plan" and e.name]
     assert ("fire", "research-0") in names and ("hire", "research-0r") in names
-    assert budget.opened[1]["research-0r"] == budget.opened[1]["research-0"] > 0  # re-hire got a slice
+    assert 0 < budget.opened[1]["research-0r"] <= budget.opened[1]["research-0"]  # re-hire got what was left
     scored = [e for e in budget.recorded if e.name == "score"]
     assert len(scored) == 2 and all(e.agent_id == "manager" and e.usage.total == 42 for e in scored)
 
@@ -195,3 +195,11 @@ def test_end_to_end_with_real_runtime_and_budget(tmp_path):
     evs = asyncio.run(collect(m.run("build an app")))
     assert evs[-1].type == "run.end" and evs[-1].data["output"] and not evs[-1].data.get("error")
     assert {"coding-0", "qa-1", "critic-2"} <= {e.agent_id for e in evs}
+
+
+def test_critic_slice_is_reserved_before_the_team(tmp_path):
+    plan = {"team": [{"role": "research", "task": "t"}, {"role": "coding", "task": "t"}], "budget": 300_000}
+    hire = lambda s: FakeAgent(s, critic_replies=['{"approve": true, "issues": []}'] if s.role == "critic" else None)
+    evs = asyncio.run(collect(Manager(FakeProvider(plan), "m", hire, budget=FakeBudget(), workspace=str(tmp_path)).run("x")))
+    hires = [e.data["role"] for e in evs if e.type == "plan" and e.name == "hire"]
+    assert hires[0] == "critic" and any(e.type == "critic" for e in evs)

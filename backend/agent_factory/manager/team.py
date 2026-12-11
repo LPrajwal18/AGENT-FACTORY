@@ -157,6 +157,8 @@ class _Run:
         return s
 
     async def execute(self, bp: Blueprint, depth: int = 0) -> str:
+        critic = next((a for a in bp.agents if a.role == "critic"), None)
+        reviewer = self.hire(critic) if critic else None  # reserved first: an overrunning team can't crowd out review
         hired = {a.id: ag for a in bp.agents if a.role != "critic" and (ag := self.hire(a))}
         if not hired:
             raise BudgetExceeded("no agent fits the remaining brief budget")
@@ -180,8 +182,7 @@ class _Run:
             outputs = dict(zip(outputs, await asyncio.gather(
                 *(self.restaff(bp, hired[i].spec, o, depth) for i, o in outputs.items()))))
         merged = await self.merge(bp, hired, outputs)
-        critic = next((a for a in bp.agents if a.role == "critic"), None)
-        return await self.review(bp, critic, merged) if critic else merged
+        return await self.review(bp, critic, merged, reviewer) if reviewer else merged
 
     @staticmethod
     def task_for(bp: Blueprint, aid: str, outputs: dict[str, str], edges) -> str:
@@ -238,9 +239,10 @@ class _Run:
             return out
         self.emit("plan", spec.id, name="fire", data={"score": score})
         new = hire_spec(spec.role, spec.name, 0, f"A previous {spec.role} agent scored {score:.2f}/1 on this task. "
-                        "Meet every success criterion: " + "; ".join(bp.success_criteria), spec.token_slice)
+                        "Meet every success criterion: " + "; ".join(bp.success_criteria),
+                        min(spec.token_slice, self.remaining))  # what is left after the critic's reserved slice
         new.id = spec.id + "r"
-        agent = self.hire(new)
+        agent = self.hire(new) if new.token_slice > 0 else None
         if not agent:
             return out
         try:
@@ -261,10 +263,7 @@ class _Run:
         self.emit("parallel.merge", data={"agents": list(outputs)})
         return merged
 
-    async def review(self, bp: Blueprint, spec: AgentSpec, result: str) -> str:
-        critic = self.hire(spec)
-        if not critic:
-            return result
+    async def review(self, bp: Blueprint, spec: AgentSpec, result: str, critic: Agent) -> str:
         criteria = "\n".join(f"- {c}" for c in bp.success_criteria)
         for rnd in range(self.m.critic_rounds):
             if rnd and (self.downshift or self.remaining < self.budget // 10):
