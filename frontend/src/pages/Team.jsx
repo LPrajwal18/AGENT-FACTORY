@@ -9,19 +9,22 @@ export default function Team() {
   const { agents, edges, not_hired } = s.team
   const [sel, setSel] = useState('atlas')
   const a = agents.find((x) => x.id === sel)
+  const active = agents.filter((x) => x.status !== 'fired').length
 
   return (
     <>
-      <PageHead title="Atlas hired a team of 9" desc="The manager agent chose roles from the brief. Drag nodes, connect handles to add a handoff, or click an agent to inspect and edit it.">
+      <PageHead title={`Atlas hired ${active} agents for “${s.title}”`} desc="Roles come from the brief and are re-staffed from eval scores. Drag nodes, connect handles to add a handoff, or click an agent to inspect it.">
+
         <button className="btn" onClick={() => toast('Atlas re-planned the team: no changes suggested')}><Icon name="sparkle" size={13} />Ask Atlas to re-plan</button>
         <NextBtn to="blueprint" label="Review blueprint" />
       </PageHead>
 
       <div className="grid g-main-side">
-        <Card title="Agent graph" sub="9 nodes · 10 edges"
+        <Card title="Agent graph" sub={`${agents.length} nodes · ${edges.length} edges · parallel + critic`}
           right={<>
             <Pill tone="accent">handoff</Pill>
-            <span className="pill" style={{ color: '#ec4899' }}>debate</span>
+            <span className="pill" style={{ color: '#14b8a6' }}>parallel</span>
+            <span className="pill" style={{ color: '#ec4899' }}>debate / critic</span>
             <Pill tone="warn">loop</Pill>
           </>} tight>
           <AgentGraph agents={agents} edges={edges} onSelect={setSel} />
@@ -42,7 +45,9 @@ export default function Team() {
             {agents.slice(1).map((x) => (
               <div key={x.id} className="list-item" style={{ cursor: 'pointer' }} onClick={() => setSel(x.id)}>
                 <Avatar agent={x} />
-                <div className="small"><b>Hired {x.name}</b> <span className="muted">as {x.role}</span></div>
+                <div className="small">{x.status === 'fired'
+                  ? <><b style={{ color: 'var(--err)' }}>Fired {x.name}</b> <span className="muted">at v4 · eval score</span></>
+                  : <><b>Hired {x.name}</b> <span className="muted">as {x.role}{x.badge ? ` · ${x.badge}` : ''}</span></>}</div>
               </div>
             ))}
             {not_hired.map((n) => (

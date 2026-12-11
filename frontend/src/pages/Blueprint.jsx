@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { useSession, PageHead, Card, Icon, NextBtn, Pill, AgentChip, toast, money } from '../ui.jsx'
+import { useSession, PageHead, Card, Icon, NextBtn, Pill, AgentChip, toast, tok } from '../ui.jsx'
 
 const TRIGGER_ICON = { chat: 'chat', webhook: 'hook', schedule: 'clock', email: 'mail' }
 
 export default function Blueprint() {
-  const { blueprint: b } = useSession()
+  const { blueprint: b, budget } = useSession()
   const [approved, setApproved] = useState(false)
   const [triggers, setTriggers] = useState(b.triggers)
 
@@ -51,10 +51,10 @@ export default function Blueprint() {
               </div>
             ))}
           </Card>
-          <Card title="Budget & limits">
+          <Card title="Token budget & limits" right={<a href="#/budget" className="small" style={{ color: 'var(--accent-2)' }}>Governor →</a>}>
             <div className="grid g4" style={{ gap: 10 }}>
-              <div><div className="muted xs">Hard cap</div><b>{money(b.budget.cap)}</b></div>
-              <div><div className="muted xs">Ask at</div><b>{Math.round(b.budget.alert * 100)}%</b></div>
+              <div><div className="muted xs">Brief slice</div><b>{tok(budget.brief.slice)}</b></div>
+              <div><div className="muted xs">Per call</div><b>≤ {tok(budget.per_call_ceiling)}</b></div>
               <div><div className="muted xs">Max steps</div><b>{b.budget.max_steps}</b></div>
               <div><div className="muted xs">Wall clock</div><b>{b.budget.max_wall_minutes} min</b></div>
             </div>

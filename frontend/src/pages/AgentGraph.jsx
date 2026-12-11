@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from 'react'
-import { ReactFlow, Background, Controls, MiniMap, Handle, Position, addEdge, useEdgesState, useNodesState, MarkerType } from '@xyflow/react'
+import { ReactFlow, Background, Controls, Handle, Position, addEdge, useEdgesState, useNodesState, MarkerType } from '@xyflow/react'
 
 function AgentNode({ data, selected }) {
   const a = data.agent
@@ -59,7 +59,6 @@ export default function AgentGraph({ agents, edges, onSelect, height = 540 }) {
       >
         <Background gap={18} size={1} color="var(--border-2)" />
         <Controls showInteractive={false} />
-        <MiniMap pannable zoomable nodeColor={(n) => n.data?.agent?.color || '#888'} maskColor="rgba(0,0,0,0.15)" />
       </ReactFlow>
     </div>
   )

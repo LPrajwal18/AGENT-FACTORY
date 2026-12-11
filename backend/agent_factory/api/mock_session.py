@@ -15,7 +15,7 @@ PROVIDERS = [
 
 AGENTS = [
     {"id": "atlas", "name": "Atlas", "role": "CEO / Manager", "kind": "manager", "color": "#8b5cf6",
-     "why": "Owns the goal, the $25 budget and every approval request. Splits work, settles debates, decides when to ship.",
+     "why": "Owns the goal, the 6M-token brief slice and every approval request. Splits work, settles debates, decides when to ship.",
      "tools": ["team.assign", "team.review", "budget.guard", "human.approval"], "x": 420, "y": 0},
     {"id": "mira", "name": "Mira", "role": "Product Manager", "kind": "pm", "color": "#06b6d4",
      "why": "Turns the brief into a one-page PRD. Its acceptance criteria become Vera's evals.",

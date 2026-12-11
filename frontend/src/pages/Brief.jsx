@@ -1,21 +1,22 @@
 import { useState } from 'react'
-import { useSession, PageHead, Card, Icon, NextBtn, Pill } from '../ui.jsx'
+import { useSession, PageHead, Card, Icon, Pill, go, titleFromBrief } from '../ui.jsx'
 
 export default function Brief() {
   const s = useSession()
   const [text, setText] = useState(s.brief.text)
+  const start = () => { s.setBrief(text); go('team') }
 
   return (
     <>
-      <PageHead title="What should the factory build?" desc="Describe the outcome in plain language. Atlas, the manager agent, will hire a team, draft a blueprint and ask you to approve it before anything runs.">
-        <NextBtn to="team" label="Hire team" />
+      <PageHead title="What should the factory build?" desc="Type any brief. Atlas, the manager agent, plans it, hires a team, builds and evaluates it, and asks you before anything risky. You only approve.">
+        <button className="btn primary" onClick={start} disabled={!text.trim()}><Icon name="play" size={12} />Start factory</button>
       </PageHead>
 
       <div className="grid g-main-side">
         <div className="stack">
-          <Card title="Brief" sub="chat · you → Atlas" right={<Pill tone="ok" dot>parsed</Pill>}>
-            <textarea className="textarea" rows={7} value={text} onChange={(e) => setText(e.target.value)} />
-            <div className="row" style={{ marginTop: 10 }}>
+          <Card title="Brief" sub="chat · you → Atlas" right={<Pill tone="accent">“{titleFromBrief(text)}”</Pill>}>
+            <textarea className="textarea" rows={7} value={text} onChange={(e) => setText(e.target.value)} placeholder="Build me…" autoFocus />
+            <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
               <span className="muted small">Attach:</span>
               <button className="btn sm"><Icon name="github" size={12} />af-demo/commerce</button>
               <button className="btn sm"><Icon name="data" size={12} />Chinook DB</button>
@@ -37,24 +38,25 @@ export default function Brief() {
         </div>
 
         <div className="stack">
-          <Card title="Atlas understood" sub="editable on the next steps">
+          <Card title="Atlas understood" sub="editable in the blueprint">
             <div className="kv">
-              {s.brief.parsed.map((p) => (
+              <span className="k">Title</span><span>{titleFromBrief(text)}</span>
+              {s.brief.parsed.slice(1).map((p) => (
                 <div key={p.k} style={{ display: 'contents' }}>
                   <span className="k">{p.k}</span><span>{p.v}</span>
                 </div>
               ))}
             </div>
           </Card>
-          <Card title="Demo data in this session">
-            <div className="stack" style={{ gap: 8 }}>
-              <div className="row"><Icon name="data" size={14} /><span>Chinook sample DB</span><span className="right muted xs">public · SQLite</span></div>
-              <div className="row"><Icon name="github" size={14} /><span>vercel/commerce fork</span><span className="right muted xs">MIT</span></div>
-              <div className="row"><Icon name="globe" size={14} /><span>Public pricing pages</span><span className="right muted xs">3 sites</span></div>
+          <Card title="How autonomous">
+            <div className="stack small" style={{ gap: 6 }}>
+              <div className="row"><Icon name="check" size={13} style={{ color: 'var(--ok)' }} />Fully autonomous inside the token budget</div>
+              <div className="row"><Icon name="mail" size={13} />Approvals and alerts arrive by email</div>
+              <div className="row"><Icon name="rollback" size={13} />Failures: retry → Atlas re-plans → email you</div>
             </div>
           </Card>
           <div className="empty-hint small">
-            Atlas asks follow-up questions only when the brief is ambiguous. This one had none, so it went straight to hiring.
+            Mock: any brief you type renames the session; the team, data and trace stay the scripted golden path.
           </div>
         </div>
       </div>

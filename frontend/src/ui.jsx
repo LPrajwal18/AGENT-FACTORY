@@ -131,6 +131,61 @@ export function Toaster() {
   return msg ? <div className="toast fade-in row"><Icon name="check" size={14} style={{ color: 'var(--ok)' }} />{msg}</div> : null
 }
 
+export function titleFromBrief(text) {
+  const t = text.trim()
+    .replace(/^(please\s+)?(build|make|create|ship|give)\s+(me\s+)?/i, '')
+    .replace(/^(an?|the)\s+/i, '')
+    .split(/[.,;:\n]/)[0]
+    .split(/\s+/).slice(0, 8).join(' ')
+  return t ? t[0].toUpperCase() + t.slice(1) : 'Untitled brief'
+}
+
+export function LineChart({ series, height = 180, min = 0, max = 1, labels = [], fmt = (v) => v }) {
+  const w = 600, h = height, pad = { l: 34, r: 10, t: 10, b: 22 }
+  const n = Math.max(...series.map((s) => s.data.length))
+  const x = (i) => pad.l + (i * (w - pad.l - pad.r)) / Math.max(1, n - 1)
+  const y = (v) => pad.t + (1 - (v - min) / (max - min)) * (h - pad.t - pad.b)
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => min + f * (max - min))
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} style={{ display: 'block' }}>
+      {ticks.map((t) => (
+        <g key={t}>
+          <line x1={pad.l} x2={w - pad.r} y1={y(t)} y2={y(t)} stroke="var(--border)" />
+          <text x={pad.l - 6} y={y(t) + 3} textAnchor="end" fontSize="10" fill="var(--muted)">{fmt(t)}</text>
+        </g>
+      ))}
+      {labels.map((l, i) => l && <text key={i} x={x(i)} y={h - 6} textAnchor="middle" fontSize="10" fill="var(--muted)">{l}</text>)}
+      {series.map((s) => (
+        <g key={s.name}>
+          {s.bars
+            ? s.data.map((v, i) => <rect key={i} x={x(i) - 9} y={y(v)} width={18} height={y(min) - y(v)} rx={3} fill={s.color} opacity={0.85} />)
+            : <polyline fill="none" stroke={s.color} strokeWidth={2} strokeDasharray={s.dashed ? '5 4' : undefined} points={s.data.map((v, i) => `${x(i)},${y(v)}`).join(' ')} />}
+          {s.dots && s.data.map((v, i) => <circle key={i} cx={x(i)} cy={y(v)} r={4} fill={s.dotColor ? s.dotColor(i) : s.color} stroke="var(--panel)" strokeWidth={2} />)}
+        </g>
+      ))}
+    </svg>
+  )
+}
+
+export function BudgetLine() {
+  const { budget: b } = useSession()
+  const pool = b.phases.find((p) => p.active)
+  return (
+    <div className="budget-line">
+      <Icon name="chart" size={13} />
+      <span>This brief <b className="mono">{tok(b.brief.used)}</b> / {tok(b.brief.slice)}</span>
+      <div className="bar" style={{ width: 80 }}><i style={{ width: `${(b.brief.used / b.brief.slice) * 100}%` }} /></div>
+      <span className="muted">·</span>
+      <span>{pool.name} <b className="mono">{tok(pool.used)}</b> / {tok(pool.pool)} <span className="muted">({pool.window})</span></span>
+      <span className="muted">·</span>
+      <span>Total <b className="mono">{tok(b.used)}</b> / {tok(b.cap)}</span>
+      <span className="muted">·</span>
+      <span className="muted">per call ≤ {tok(b.per_call_ceiling)} of {tok(b.model_context)}</span>
+      <a href="#/budget" className="right" style={{ color: 'var(--accent-2)' }}>Budget →</a>
+    </div>
+  )
+}
+
 export const money = (n) => `$${n.toFixed(2)}`
 export const tok = (n) => (n >= 1e9 ? `${+(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${+(n / 1e3).toFixed(1)}k` : `${n}`)
 export const fmtMs = (ms) => (ms >= 60000 ? `${Math.floor(ms / 60000)}m ${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}s` : ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`)

@@ -1,10 +1,19 @@
 import { useEffect, useState } from 'react'
-import { SessionCtx, Icon, Toaster, tok } from './ui.jsx'
+import { SessionCtx, Icon, Toaster, tok, titleFromBrief, BudgetLine } from './ui.jsx'
 import Brief from './pages/Brief.jsx'
 import Team from './pages/Team.jsx'
 import Blueprint from './pages/Blueprint.jsx'
-import Soon from './pages/Soon.jsx'
-const [Build, Evaluate, Run, Outputs, Fleet, Memory, Data, Schedules, Templates, Settings, Budget] = Array(11).fill(Soon)
+import Build from './pages/Build.jsx'
+import Evaluate from './pages/Evaluate.jsx'
+import Run from './pages/Run.jsx'
+import Outputs from './pages/Outputs.jsx'
+import Fleet from './pages/Fleet.jsx'
+import Memory from './pages/Memory.jsx'
+import Data from './pages/Data.jsx'
+import Budget from './pages/Budget.jsx'
+import Schedules from './pages/Schedules.jsx'
+import Templates from './pages/Templates.jsx'
+import Settings from './pages/Settings.jsx'
 
 const STEPS = [
   { id: 'brief', label: 'Brief', C: Brief },
@@ -17,6 +26,7 @@ const STEPS = [
   { id: 'deploy', label: 'Deploy & fleet', C: Fleet },
 ]
 const WORKSPACE = [
+  { id: 'budget', label: 'Budget', icon: 'chart', C: Budget },
   { id: 'memory', label: 'Memory', icon: 'memory', C: Memory, count: '412' },
   { id: 'data', label: 'Data', icon: 'data', C: Data, count: '6' },
   { id: 'schedules', label: 'Schedules', icon: 'clock', C: Schedules, count: '5' },
@@ -47,22 +57,28 @@ function useTheme() {
 }
 
 export default function App() {
-  const [session, setSession] = useState(null)
+  const [data, setData] = useState(null)
   const [error, setError] = useState(null)
+  const [brief, setBriefState] = useState(() => localStorage.getItem('af-brief') || '')
   const route = useRoute()
   const [theme, setTheme] = useTheme()
 
   useEffect(() => {
-    fetch('/api/session').then((r) => r.json()).then(setSession).catch((e) => setError(String(e)))
+    fetch('/api/session').then((r) => r.json()).then(setData).catch((e) => setError(String(e)))
   }, [])
 
   if (error) return <div className="content">Could not load the session: {error}</div>
-  if (!session) return <div className="content muted">Loading factory session…</div>
+  if (!data) return <div className="content muted">Loading factory session…</div>
+
+  const setBrief = (t) => { localStorage.setItem('af-brief', t); setBriefState(t) }
+  const briefText = brief || data.brief.text
+  const session = { ...data, title: brief ? titleFromBrief(brief) : data.title, brief: { ...data.brief, text: briefText }, setBrief }
 
   const page = ALL.find((p) => p.id === route) || STEPS[0]
   const stepIdx = STEPS.findIndex((s) => s.id === page.id)
   const Page = page.C
-  const pct = session.budget.used / session.budget.cap
+  const b = data.budget
+  const pool = b.phases.find((p) => p.active)
 
   return (
     <SessionCtx.Provider value={session}>
@@ -94,8 +110,9 @@ export default function App() {
           ))}
 
           <div className="side-foot">
-            <div className="row"><span>Tokens</span><span className="right mono">{tok(session.budget.used)} / {tok(session.budget.cap)}</span></div>
-            <div className="bar"><i style={{ width: `${pct * 100}%` }} /></div>
+            <div className="row"><span>{pool.name}</span><span className="right mono">{tok(pool.used)} / {tok(pool.pool)}</span></div>
+            <div className="bar"><i style={{ width: `${(pool.used / pool.pool) * 100}%` }} /></div>
+            <div className="row"><span>Total</span><span className="right mono">{tok(b.used)} / {tok(b.cap)}</span></div>
             <div className="row"><span className="pill ok"><span className="dot" />mock mode</span><span className="right">v0.1</span></div>
           </div>
         </aside>
@@ -106,7 +123,7 @@ export default function App() {
               <span>Sessions</span><span>/</span><b>{session.title}</b><span>/</span><span>{page.label}</span>
             </div>
             <div className="spacer" />
-            <span className="pill accent"><span className="dot" />9 agents · claude-sonnet-4-5</span>
+            <span className="pill accent"><span className="dot" />{data.team.agents.filter((a) => a.status !== 'fired').length} agents · claude-sonnet-4-5</span>
             <span className="pill">started {session.started}</span>
             <button className="btn ghost sm" title="Command menu"><Icon name="search" size={13} /><span className="kbd">Ctrl K</span></button>
             <button className="btn ghost sm" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title="Toggle theme">
@@ -114,6 +131,7 @@ export default function App() {
             </button>
           </header>
           <div className="content fade-in" key={page.id}>
+            {stepIdx !== -1 && <BudgetLine />}
             <Page />
           </div>
         </main>
