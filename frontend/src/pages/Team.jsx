@@ -90,7 +90,7 @@ export default function Team() {
                 <div className="row" style={{ flexWrap: 'wrap', gap: 4 }}>{emp.skills.slice(0, 5).map((t) => <span key={t} className="tag">{t}</span>)}</div></>}
             </Card>
           ) : a && (
-            <Card title={<span className="row"><Avatar agent={a} />{a.name}</span>} sub={a.role} right={<button className="btn sm">Edit</button>}>
+            <Card title={<span className="row"><Avatar agent={a} />{a.name}</span>} sub={a.role}>
               <p className="t2" style={{ margin: '0 0 10px' }}>{a.why}</p>
               <div className="muted xs" style={{ marginBottom: 4 }}>Tools</div>
               <div className="row" style={{ flexWrap: 'wrap', gap: 4 }}>{a.tools.map((t) => <span key={t} className="tag">{t}</span>)}</div>

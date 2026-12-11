@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useSession, PageHead, Card, Pill, Icon, Stat } from '../ui.jsx'
+import { useSession, PageHead, Card, Pill, Icon, Stat, go } from '../ui.jsx'
 
 const SICON = { sql: 'data', github: 'github', web: 'globe', folder: 'folder', google: 'mail', slack: 'slack' }
 
@@ -36,7 +36,7 @@ export default function Data() {
                   <td className="small t2">{s.mode}</td>
                   <td className="small">{s.sync}</td>
                   <td className="num small">{s.items}</td>
-                  <td>{s.status === 'ok' ? <Pill tone="ok" dot>synced</Pill> : <button className="btn sm">Connect</button>}</td>
+                  <td>{s.status === 'ok' ? <Pill tone="ok" dot>synced</Pill> : <button className="btn sm" onClick={() => go('settings')}>Connect</button>}</td>
                 </tr>
               ))}
             </tbody>
