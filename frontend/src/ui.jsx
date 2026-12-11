@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 
 export const SessionCtx = createContext(null)
 export const useSession = () => useContext(SessionCtx)
@@ -145,6 +145,34 @@ export function go(route) {
 
 export function NextBtn({ to, label }) {
   return <button className="btn primary" onClick={() => go(to)}>{label}<Icon name="arrow" size={14} /></button>
+}
+
+const ACCEPT = '.txt,.md,.csv,.tsv,.json,.jsonl,.yaml,.yml,.xml,.html,.py,.js,.ts,.sql,.log,.png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.docx,.xlsx,.xlsm' // tools.files.INGESTABLE
+
+// Files go to .local/uploads and through the watched-folder ingest into memory (POST /api/data/upload).
+export function UploadButton({ onDone }) {
+  const input = useRef(null)
+  const [busy, setBusy] = useState(false)
+  const send = async (files) => {
+    if (!files.length) return
+    const body = new FormData()
+    for (const f of files) body.append('files', f)
+    setBusy(true)
+    const r = await fetch('/api/data/upload', { method: 'POST', headers: AUTH, body }).catch(() => null)
+    const j = r && (await r.json().catch(() => ({})))
+    setBusy(false)
+    input.current.value = ''
+    if (!r) return toast('Upload needs the live server')
+    if (!r.ok) return toast(j.detail || `Upload failed: HTTP ${r.status}`)
+    toast(j.error ? `Saved ${j.saved.length}; indexing failed: ${j.error}` : `Indexed ${j.indexed} of ${j.saved.length} file(s) into memory`)
+    onDone && onDone()
+  }
+  return (
+    <>
+      <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={(e) => send([...e.target.files])} />
+      <button className="btn" disabled={busy} onClick={() => input.current.click()}><Icon name="plus" size={13} />{busy ? 'Indexing…' : 'Upload files'}</button>
+    </>
+  )
 }
 
 let toastSet = null

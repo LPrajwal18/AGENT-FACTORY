@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useSession, PageHead, Card, Pill, Icon, Stat, go } from '../ui.jsx'
+import { useSession, PageHead, UploadButton, Card, Pill, Icon, Stat, go } from '../ui.jsx'
 
 const SICON = { sql: 'data', github: 'github', web: 'globe', folder: 'folder', google: 'mail', slack: 'slack' }
 
@@ -15,6 +15,7 @@ export default function Data() {
   return (
     <>
       <PageHead title="Data" desc="Sources agents can read, how they sync, what is indexed, and what is redacted before anything reaches the model.">
+        <UploadButton />
         <button className="btn"><Icon name="plus" size={13} />Add source</button>
       </PageHead>
 

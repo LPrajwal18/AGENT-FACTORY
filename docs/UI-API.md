@@ -25,6 +25,7 @@ Actions (UI calls these when they exist, otherwise shows a mock toast):
 | Start factory from a brief | `POST /api/briefs {"text": str}` → `{"session_id": str}` |
 | Approve / deny a gate | `POST /api/approvals/{id} {"approved": bool}` |
 | Approve blueprint | `POST /api/blueprint/approve` |
+| Upload files into memory (Data, Memory) | `POST /api/data/upload` multipart `files` → `{saved, indexed, error?}` |
 | Edit the team graph before approval | `POST /api/blueprint/edit {"add_role"?: str, "edges"?: [[from, to]]}` → team |
 | Roll back a version | `POST /api/fleet/{team}/rollback {"version": str}` |
 | Live trace stream | `GET /api/runs/{run_id}/events` (SSE of `TraceEvent`) |

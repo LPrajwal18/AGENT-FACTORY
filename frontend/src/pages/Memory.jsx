@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { ReactFlow, Background } from '@xyflow/react'
-import { useSession, PageHead, Card, Icon, AgentChip } from '../ui.jsx'
+import { useSession, PageHead, UploadButton, Card, Icon, AgentChip } from '../ui.jsx'
 
 const LINK = /\[\[([^\]]+)\]\]/g
 const key = (path) => path.replace(/\.md$/, '')
@@ -38,6 +38,7 @@ export default function Memory() {
   return (
     <>
       <PageHead title="Memory" desc="Team knowledge lives in a Markdown vault you can open in Obsidian. mem0 extracts facts per agent after each run; LanceDB serves recall.">
+        <UploadButton />
         <button className="btn"><Icon name="folder" size={13} />Open vault in Obsidian</button>
       </PageHead>
 

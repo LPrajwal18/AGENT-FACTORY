@@ -18,7 +18,7 @@ from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -39,7 +39,7 @@ from ..tools.connect import make_connect_router
 from ..tools import base as tools_base
 from ..tools.base import settings as tool_settings
 from ..tools.computer import close_browser
-from ..tools.ingest import INGESTABLE, watch
+from ..tools.ingest import INGESTABLE, ingest_folder, watch
 
 ROOT = Path(__file__).resolve().parents[3]
 log = logging.getLogger(__name__)
@@ -840,14 +840,43 @@ async def memory() -> dict:
 
 
 def _watched() -> list[dict]:
-    folder = Path(read_settings().get("watch_folder") or "").expanduser()
-    if not str(folder) or str(folder) == "." or not folder.is_dir():
-        return []
+    """Files of the watched folder and of uploads (`.local/uploads`, shown as uploads/<name>)."""
     state_file = tools_base.LOCAL_DIR / "ingest-state.json"
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
-    files = [p for p in sorted(folder.rglob("*")) if p.is_file() and p.suffix.lower() in INGESTABLE][:200]
-    return [{"name": str(p.relative_to(folder)), "kind": p.suffix.lstrip(".").upper(), "size": f"{p.stat().st_size / 1e3:.0f} KB",
-             "chunks": "—", "state": "indexed" if state.get(str(p)) == p.stat().st_mtime else "queued"} for p in files]
+    watched = Path(read_settings().get("watch_folder") or "").expanduser()
+    out = []
+    for folder, prefix in ((watched, ""), (factory().dir / "uploads", "uploads/")):
+        if str(folder) in ("", ".") or not folder.is_dir():
+            continue
+        files = [p for p in sorted(folder.rglob("*")) if p.is_file() and p.suffix.lower() in INGESTABLE][:200]
+        out += [{"name": prefix + str(p.relative_to(folder)), "kind": p.suffix.lstrip(".").upper(),
+                 "size": f"{p.stat().st_size / 1e3:.0f} KB", "chunks": "—",
+                 "state": "indexed" if state.get(str(p)) == p.stat().st_mtime else "queued"} for p in files]
+    return out
+
+
+MAX_UPLOAD = 25_000_000
+
+
+@router.post("/data/upload")
+async def upload(files: list[UploadFile] = File(...)) -> dict:
+    """Save files to `.local/uploads` and index them into memory with the watched-folder pipeline."""
+    folder = factory().dir / "uploads"
+    folder.mkdir(exist_ok=True)
+    saved = []
+    for up in files:
+        name = Path(up.filename or "").name
+        if not name or name.startswith(".") or Path(name).suffix.lower() not in INGESTABLE:
+            raise HTTPException(400, f"{name or 'file'}: unsupported type; allowed {', '.join(sorted(INGESTABLE))}")
+        body = await up.read(MAX_UPLOAD + 1)
+        if len(body) > MAX_UPLOAD:
+            raise HTTPException(413, f"{name}: larger than {MAX_UPLOAD // 1_000_000} MB")
+        (folder / name).write_bytes(body)
+        saved.append(name)
+    try:
+        return {"saved": saved, "indexed": await ingest_folder(folder, factory().memory)}
+    except Exception as e:  # memory extras missing: files stay saved and show as queued
+        return {"saved": saved, "indexed": 0, "error": f"{type(e).__name__}: {e}"}
 
 
 SAMPLE = "Customer: Ana Souza <ana@example.com>, +55 12 3923-5555.\nOPENAI_API_KEY=sk-proj-51Hx9abcdefghijklmnop"

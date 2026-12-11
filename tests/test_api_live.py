@@ -65,6 +65,11 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
                                              "watch_folder": str(inbox)}).json()["watch_folder"] == str(inbox)
         assert f.watcher is not None
         assert c.get("/api/data").json()["watched"][0]["name"] == "notes.md"
+        up = c.post("/api/data/upload", files=[("files", ("plan.md", b"# Plan\n\nShip on Friday.", "text/markdown"))]).json()
+        assert up == {"saved": ["plan.md"], "indexed": 1}
+        assert {"name": "uploads/plan.md", "state": "indexed"}.items() <= next(
+            w for w in c.get("/api/data").json()["watched"] if w["name"].startswith("uploads/")).items()
+        assert c.post("/api/data/upload", files=[("files", ("x.exe", b"MZ", "application/octet-stream"))]).status_code == 400
         assert f.gmail is None  # no Gmail login: the app still runs
         assert "memory_recall" in f.registry.tools
         assert c.get("/api/budget").json()["phase"] in ("build", "normal")
