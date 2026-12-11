@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from agent_factory.interfaces import Message, Provider, Usage
+from agent_factory.interfaces import Message, Provider, RunContext, Tool, Usage
 
 CHECKS = ("judge", "contains", "tests", "sql", "links")
 TEST_RUNNERS = {"pytest", "npm", "pnpm", "yarn", "node", "go", "cargo"}
@@ -20,7 +20,7 @@ TEST_RUNNERS = {"pytest", "npm", "pnpm", "yarn", "node", "go", "cargo"}
 CASE_PROMPT = """Write eval cases for the deliverable of this brief. Prefer real checks over judgement.
 Check types:
 - "tests": {"cmd": "pytest -q"} run in the workspace, passes on exit code 0 (runners: pytest, npm, node, go, cargo)
-- "sql": {"db": "<sqlite path>", "query": "<select>", "expected": [[row values]]}
+- "sql": {"db": "<sqlite path or configured database name>", "query": "<select>", "expected": [[row values]]}
 - "links": {"urls": [...]} (empty list = every link in the output) must answer HTTP < 400
 - "contains": {"text": ["must appear", ...]}
 - "judge": {} an LLM grades the output against the description
@@ -98,15 +98,32 @@ async def check_tests(args: dict, workspace: str) -> tuple[float, str]:
     return float(p.returncode == 0), out.decode(errors="replace")[-400:]
 
 
-def check_sql(args: dict, workspace: str) -> tuple[float, str]:
-    # shortcut: SQLite files only, upgrade by taking a read-only connection from tools/ for other databases
-    path = Path(workspace, args["db"]) if not Path(args["db"]).is_absolute() else Path(args["db"])
+def _cells(rows) -> list[list[str]]:
+    """Compare as text: the sql_query tool returns a tab-separated table, SQLite returns typed values."""
+    return [["" if v is None else str(v) for v in r] for r in rows or []]
+
+
+def _sqlite_rows(path: Path, query: str) -> list:
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
-        rows = [list(r) for r in con.execute(args["query"]).fetchall()]
+        return con.execute(query).fetchall()
     finally:
         con.close()
-    return float(rows == args.get("expected")), f"got {rows[:5]}"
+
+
+async def check_sql(args: dict, workspace: str, sql_tool: Tool | None) -> tuple[float, str]:
+    """`db` is a SQLite file path, or a database name configured for the sql_query tool (Postgres, MySQL, mirror)."""
+    db = str(args["db"])
+    path = Path(db) if Path(db).is_absolute() else Path(workspace, db)
+    if path.is_file():
+        rows = _cells(await asyncio.to_thread(_sqlite_rows, path, args["query"]))
+    elif sql_tool is None:
+        return 0.0, f"{db} is not a file and no sql_query tool was given"
+    else:
+        table = await sql_tool.run({"db": db, "sql": args["query"], "limit": 1000},
+                                   RunContext("evals", "evals", workspace))
+        rows = [line.split("\t") for line in table.splitlines()[1:]]  # first line is the header
+    return float(rows == _cells(args.get("expected"))), f"got {rows[:5]}"
 
 
 def _url_ok(url: str) -> bool:
@@ -142,7 +159,8 @@ async def judge(description: str, output: str, provider: Provider, model: str) -
 
 
 async def score(cases: list[Case], output: str, *, workspace: str = ".", provider: Provider | None = None,
-                model: str = "") -> Report:
+                model: str = "", sql_tool: Tool | None = None) -> Report:
+    """`sql_tool` is the registry's sql_query tool, needed for SQL cases on configured (non-file) databases."""
     usage = Usage()
 
     async def one(c: Case) -> Result:
@@ -150,7 +168,7 @@ async def score(cases: list[Case], output: str, *, workspace: str = ".", provide
             if c.check == "tests":
                 return Result(c, *await check_tests(c.args, workspace))
             if c.check == "sql":
-                return Result(c, *await asyncio.to_thread(check_sql, c.args, workspace))
+                return Result(c, *await check_sql(c.args, workspace, sql_tool))
             if c.check == "links":
                 return Result(c, *await check_links(c.args, output))
             if c.check == "contains":
@@ -172,8 +190,9 @@ async def score(cases: list[Case], output: str, *, workspace: str = ".", provide
 def judge_scorer(provider: Provider, model: str):
     """Adapter for Manager(scorer=...): grades one agent's output against the brief's success criteria."""
 
-    async def scorer(task: str, output: str, criteria: list[str]) -> float:
-        return (await score([Case("judge", f"{task}\nCriteria: {'; '.join(criteria)}")], output,
-                            provider=provider, model=model)).score
+    async def scorer(task: str, output: str, criteria: list[str]) -> tuple[float, Usage]:
+        rep = await score([Case("judge", f"{task}\nCriteria: {'; '.join(criteria)}")], output,
+                          provider=provider, model=model)
+        return rep.score, rep.usage
 
     return scorer

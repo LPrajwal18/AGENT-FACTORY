@@ -121,13 +121,18 @@ def test_retry_then_replan_then_email(tmp_path):
 
 def test_fire_and_restaff_by_score(tmp_path):
     async def scorer(task, out, criteria):
-        return 0.2 if not hasattr(scorer, "seen") and not setattr(scorer, "seen", 1) else 0.9
+        s = 0.2 if not hasattr(scorer, "seen") and not setattr(scorer, "seen", 1) else 0.9
+        return s, Usage(40, 2)
 
+    budget = FakeBudget()
     m = Manager(FakeProvider({"team": [{"role": "research", "task": "t"}]}), "m", FakeAgent, scorer=scorer,
-                workspace=str(tmp_path))
+                budget=budget, workspace=str(tmp_path))
     evs = asyncio.run(collect(m.run("x")))
     names = [(e.name, e.agent_id) for e in evs if e.type == "plan" and e.name]
     assert ("fire", "research-0") in names and ("hire", "research-0r") in names
+    assert budget.opened[1]["research-0r"] == budget.opened[1]["research-0"] > 0  # re-hire got a slice
+    scored = [e for e in budget.recorded if e.name == "score"]
+    assert len(scored) == 2 and all(e.agent_id == "manager" and e.usage.total == 42 for e in scored)
 
 
 def test_hire_refused_when_budget_runs_out(tmp_path):

@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
 from agent_factory.interfaces import (Agent, AgentSpec, BudgetGovernor, ChatResult, Message, Provider, RunContext,
-                                      TraceEvent)
+                                      TraceEvent, Usage)
 
 from .blueprint import DEFAULT_BUDGET, Blueprint, hire_spec, parse_json, plan
 
 Hire = Callable[[AgentSpec], Agent]  # runtime: AgentSpec -> runnable Agent
-Scorer = Callable[[str, str, list[str]], Awaitable[float]]  # (task, output, criteria) -> 0..1, from evals
+Scorer = Callable[[str, str, list[str]], Awaitable[tuple[float, Usage]]]  # (task, output, criteria) -> (0..1, usage)
 Notify = Callable[[str, str], Awaitable[None]]  # (subject, body) -> email the owner
 DOWNSHIFT_PARALLEL = 2  # max agents per wave while the governor says spend is ahead of plan
 
@@ -64,6 +64,7 @@ class _Run:
         self.m, self.run_id, self.put = m, run_id, put
         self.budget = self.spent = self.reserved = 0  # brief budget, manager's own tokens, hired agents' slices
         self.downshift = False
+        self.slices: dict[str, int] = {}
         self.workspace = Path(m.workspace) / run_id
 
     @property
@@ -109,9 +110,8 @@ class _Run:
         try:
             bp = bp or await self.replan(brief)
             self.budget = bp.budget
-            if self.m.budget:
-                self.m.budget.open_brief(self.run_id, tokens=bp.budget,
-                                         slices={a.id: a.token_slice for a in bp.agents if a.token_slice})
+            self.slices = {a.id: a.token_slice for a in bp.agents if a.token_slice}
+            self.open_brief()
             self.emit("plan", data={"blueprint": bp.to_dict()})
             self.workspace.mkdir(parents=True, exist_ok=True)
             out = await self.execute(bp)
@@ -130,8 +130,24 @@ class _Run:
                       data={"role": spec.role, "slice": spec.token_slice, "remaining": self.remaining})
             return None
         self.reserved += spec.token_slice
+        if spec.token_slice and spec.id not in self.slices:  # re-hires and re-plan sub-teams join the brief
+            self.slices[spec.id] = spec.token_slice
+            self.open_brief()
         self.emit("plan", spec.id, name="hire", data={"role": spec.role, "name": spec.name, "slice": spec.token_slice})
         return self.m.hire_fn(spec)
+
+    def open_brief(self) -> None:
+        """Re-opening keeps the brief's spend (it lives in the governor's usage table) and replaces the slices."""
+        if self.m.budget:
+            self.m.budget.open_brief(self.run_id, tokens=self.budget, slices=dict(self.slices))
+
+    async def score(self, aid: str, task: str, out: str, criteria: list[str]) -> float:
+        """Scorer tokens are charged to the brief like any other manager call."""
+        t0 = int(time.time() * 1000)
+        s, usage = await self.m.scorer(task, out, criteria)
+        self.spent += usage.total
+        self.emit("llm", name="score", dur_ms=int(time.time() * 1000) - t0, usage=usage, data={"agent": aid})
+        return s
 
     async def execute(self, bp: Blueprint, depth: int = 0) -> str:
         hired = {a.id: ag for a in bp.agents if a.role != "critic" and (ag := self.hire(a))}
@@ -203,7 +219,7 @@ class _Run:
     async def restaff(self, bp: Blueprint, spec: AgentSpec, out: str, depth: int) -> str:
         """Fire an agent whose output scores below the bar and hire one replacement (charged again)."""
         task = bp.tasks.get(spec.id, bp.brief)
-        score = await self.m.scorer(task, out, bp.success_criteria)
+        score = await self.score(spec.id, task, out, bp.success_criteria)
         self.emit("plan", spec.id, name="score", data={"score": score})
         if score >= self.m.fire_below:
             return out
@@ -218,7 +234,7 @@ class _Run:
             out2 = await self.attempt(agent, task, depth)
         except AgentFailed:
             return out
-        score2 = await self.m.scorer(task, out2, bp.success_criteria)
+        score2 = await self.score(new.id, task, out2, bp.success_criteria)
         self.emit("plan", new.id, name="score", data={"score": score2})
         return out2 if score2 > score else out
 

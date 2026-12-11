@@ -50,7 +50,29 @@ def test_generate_and_real_checks(tmp_path):
         srv.shutdown()
     assert [r.score for r in rep.results] == [1.0, 0.0, 1.0, 0.5, 0.7]
     assert "refused" in rep.results[1].detail and rep.usage.total == 15
-    assert asyncio.run(judge_scorer(Judge(), "m")("t", "o", ["c"])) == 0.7
+    s, usage = asyncio.run(judge_scorer(Judge(), "m")("t", "o", ["c"]))
+    assert s == 0.7 and usage.total == 15
+
+
+class FakeSqlTool:
+    """Stands in for the registry's sql_query on a configured Postgres/MySQL database."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def run(self, args, ctx):
+        self.calls.append(args)
+        return "n\tname\n3\t\n4\tbob"
+
+
+def test_sql_on_configured_database(tmp_path):
+    tool = FakeSqlTool()
+    cases = [Case("sql", "rows", {"db": "warehouse", "query": "select n, name from t", "expected": [[3, None], [4, "bob"]]}),
+             Case("sql", "wrong", {"db": "warehouse", "query": "select 1", "expected": [[5, "x"]]})]
+    rep = asyncio.run(score(cases, "", workspace=str(tmp_path), sql_tool=tool))
+    assert [r.score for r in rep.results] == [1.0, 0.0] and tool.calls[0]["db"] == "warehouse"
+    no_tool = asyncio.run(score(cases[:1], "", workspace=str(tmp_path)))
+    assert no_tool.score == 0 and "no sql_query tool" in no_tool.results[0].detail
 
 
 def test_hillclimb_promotes_and_stops(tmp_path):

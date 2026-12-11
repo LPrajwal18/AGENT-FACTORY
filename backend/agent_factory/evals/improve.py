@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from agent_factory.interfaces import Message, Provider
+from agent_factory.interfaces import Message, Provider, Tool
 
 from .checks import Case, Report, parse_json, score
 
@@ -79,13 +79,13 @@ def llm_mutator(provider: Provider, model: str) -> Mutator:
 
 async def hillclimb(brief_id: str, config: dict, run: Runner, cases: list[Case], *, brief_budget: int,
                     history: History, mutate: Mutator, provider: Provider | None = None, model: str = "",
-                    workspace: str = ".", baseline: Report | None = None) -> Outcome:
+                    workspace: str = ".", baseline: Report | None = None, sql_tool: Tool | None = None) -> Outcome:
     """`baseline` is the score of the run that already happened; without one the config is run once (charged)."""
     cap, spent = int(brief_budget * IMPROVE_SHARE), 0
 
     async def evaluate(cfg: dict) -> tuple[Report, int]:
         out, used = await run(cfg)
-        rep = await score(cases, out, workspace=workspace, provider=provider, model=model)
+        rep = await score(cases, out, workspace=workspace, provider=provider, model=model, sql_tool=sql_tool)
         return rep, used + rep.usage.total
 
     if baseline is None:
