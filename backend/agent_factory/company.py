@@ -24,7 +24,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from .interfaces import Message, TraceEvent
 from .manager import ROLES, Blueprint, Manager
-from .manager.roles import PONYTAIL, role_of
+from .manager.roles import PONYTAIL, role_of, skill_paths
 from .scheduler.triggers import LOCAL
 
 RANKS = ("junior", "mid", "senior", "lead")
@@ -125,10 +125,11 @@ class Company:
         name = NAMES[n % len(NAMES)] + (str(n // len(NAMES) + 1) if n >= len(NAMES) else "")
         eid = re.sub(r"\W", "", name.lower())
         prompt, tools, _ = ROLES[role]
+        skills = skill_paths(role) + ([PONYTAIL] if role == "coding" else [])
         now = self.now()
         with self.db:
             self.db.execute(f"INSERT INTO employees ({', '.join(COLS)}) VALUES ({', '.join('?' * len(COLS))})",
-                            (eid, name, role, 0, 1, prompt, json.dumps(tools), "[]", "[]", "active", now, now,
+                            (eid, name, role, 0, 1, prompt, json.dumps(tools), json.dumps(skills), "[]", "active", now, now,
                              0, 0, 0, 0.0, 0.0, 0, 0))
             self.db.execute("INSERT INTO employee_versions VALUES (?, 1, ?, 'hired', ?)", (eid, prompt, now))
         e = self.employee(eid)
@@ -156,9 +157,12 @@ class Company:
             taken.add(e["id"])
             ids[spec.id] = e["id"]
             custom = spec.system_prompt != ROLES[spec.role][0]  # SDK/planner overrides beat the employee's prompt
+            rules = list(e.get("skills") or []) or (
+                ([PONYTAIL] if spec.role == "coding" else []) + skill_paths(spec.role)
+            )
             agents.append(replace(spec, id=e["id"], name=e["name"],
                                   system_prompt=spec.system_prompt if custom else e["prompt"],
-                                  rules=[PONYTAIL] if spec.role == "coding" else spec.rules))
+                                  rules=rules or spec.rules))
         return replace(bp, agents=agents, tasks={ids.get(k, k): v for k, v in bp.tasks.items()},
                        edges=[[ids.get(f, f), ids.get(t, t)] for f, t in bp.edges],
                        permissions={ids.get(k, k): v for k, v in bp.permissions.items()})
@@ -289,6 +293,9 @@ class Company:
                 reason = f"{stats}: promoted to {RANKS[e['rank'] + 1]}"
                 self.log(e, "promote", reason)
                 decisions.append({"employee": e["id"], "action": "promote", "reason": reason})
+        close = getattr(self.manager, "close_day_meter", None)
+        if callable(close):
+            close()
         return decisions
 
     def _last_decision(self, eid: str) -> str | None:

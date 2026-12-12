@@ -46,6 +46,29 @@ KEYWORDS = {  # whole words plus plain inflections ("app" must not match "apply"
 }
 
 
+# Skills from skills.sh (paths under repo root; loaded via AgentSpec.rules like Ponytail).
+ROLE_SKILLS: dict[str, list[str]] = {
+    "manager": ["rules/skills/writing-plans/SKILL.md", "rules/skills/dispatching-parallel-agents/SKILL.md"],
+    "coding": ["rules/skills/test-driven-development/SKILL.md"],
+    "research": ["rules/skills/research/SKILL.md"],
+    "data": ["rules/skills/xlsx/SKILL.md"],
+    "support": ["rules/skills/internal-comms/SKILL.md"],
+    "browser": ["rules/skills/webapp-testing/SKILL.md"],
+    "sales": ["rules/skills/cold-email/SKILL.md"],
+    "qa": ["rules/skills/verification-before-completion/SKILL.md"],
+    "monitor": ["rules/skills/triage/SKILL.md"],
+    "product": ["rules/skills/to-spec/SKILL.md"],
+    "designer": ["rules/skills/frontend-design/SKILL.md"],
+    "critic": ["rules/skills/discernment-nudge/SKILL.md"],
+}
+
+
+def skill_paths(role: str) -> list[str]:
+    """Rule file paths for a role (Ponytail is added separately for coding)."""
+    return list(ROLE_SKILLS.get(role, []))
+
+
+
 # Job-title and slang aliases the planner / hillclimb mutator write instead of ROLES keys.
 ALIASES = {
     "coder": "coding", "developer": "coding", "engineer": "coding", "programmer": "coding",

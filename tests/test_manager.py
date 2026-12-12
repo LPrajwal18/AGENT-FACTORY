@@ -68,7 +68,9 @@ async def collect(gen):
 def test_build_validates_and_adds_critic():
     bp = build("make a site", PLAN)
     assert [a.role for a in bp.agents] == ["research", "coding", "designer", "critic"]
-    assert bp.agents[1].rules == ["rules/ponytail/AGENTS.md"] and bp.agents[0].rules == []
+    assert "rules/ponytail/AGENTS.md" in bp.agents[1].rules
+    assert any("test-driven-development" in r for r in bp.agents[1].rules)
+    assert any("research" in r for r in bp.agents[0].rules)
     assert bp.edges == [["research-0", "coding-1"]] and bp.budget == 900_000
     assert sum(a.token_slice for a in bp.agents) < bp.budget
     fallback = build("build a sql dashboard app", "garbage")

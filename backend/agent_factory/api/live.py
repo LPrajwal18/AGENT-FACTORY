@@ -124,14 +124,20 @@ class CurrentManager:
     def run(self, brief: str, bp: Blueprint | None = None, **kw):
         return self.f.manager(*providers.from_settings()).run(brief, bp, **kw)
 
+    def _company_rid(self) -> str:
+        return "company-" + datetime.now().strftime("%Y-%m-%d")
+
     @property
     def provider(self) -> Metered:
-        rid = "company-" + datetime.now().strftime("%Y-%m-%d")
-        return Metered(providers.from_settings()[0], self.f.emit, rid, "retrain", self.f.governor)
+        return Metered(providers.from_settings()[0], self.f.emit, self._company_rid(), "retrain", self.f.governor)
 
     @property
     def model(self) -> str:
         return providers.from_settings()[1]
+
+    def close_day_meter(self) -> None:
+        """Company retrain/review uses Metered without run.start/end; close so /api/runs is not stuck running."""
+        self.f.emit(TraceEvent(self._company_rid(), "run.end", "retrain", now_ms(), data={}))
 
 
 class LiveManager:

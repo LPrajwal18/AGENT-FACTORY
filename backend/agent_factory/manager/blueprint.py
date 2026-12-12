@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 from agent_factory.interfaces import AgentSpec, ChatResult, Message, Provider
 
-from .roles import PONYTAIL, ROLES, role_of, roles_for
+from .roles import PONYTAIL, ROLE_SKILLS, ROLES, role_of, roles_for, skill_paths
 
 DEFAULT_BUDGET = 5_000_000  # per-brief cap from the budget decisions
 MIN_SLICE = 30_000  # floor per agent: real team runs used 10-30k tokens each, LLM estimates can be far lower
@@ -62,11 +63,30 @@ def parse_json(text: str) -> Any:
     return best
 
 
+
+def manager_skill_text(limit: int = 12000) -> str:
+    """CEO/Manager planning skills from skills.sh (capped so the plan call stays small)."""
+    chunks = []
+    size = 0
+    for rel in ROLE_SKILLS.get("manager", []):
+        path = Path(__file__).resolve().parents[3] / rel
+        if not path.is_file():
+            continue
+        body = path.read_text()
+        if size + len(body) > limit:
+            body = body[: max(0, limit - size)] + "\n\n[skill truncated]"
+        chunks.append(body)
+        size += len(body)
+        if size >= limit:
+            break
+    return "\n\n".join(chunks)
+
+
 def hire_spec(role: str, name: str, idx: int, prompt_extra: str = "", token_slice: int = 0) -> AgentSpec:
     prompt, tools, _ = ROLES[role]
     return AgentSpec(id=f"{role}-{idx}", name=name or role.title(), role=role,
                      system_prompt=prompt + (f"\n{prompt_extra}" if prompt_extra else ""), tools=list(tools),
-                     rules=[PONYTAIL] if role == "coding" else [], token_slice=token_slice)
+                     rules=([PONYTAIL] if role == "coding" else []) + skill_paths(role), token_slice=token_slice)
 
 
 def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
@@ -141,6 +161,8 @@ def _list(v: Any) -> list:
 async def plan(brief: str, provider: Provider, model: str, *, cap: int = DEFAULT_BUDGET,
                feedback: str = "") -> tuple[Blueprint, ChatResult]:
     sys = PLAN_PROMPT.format(roles=", ".join(r for r in ROLES if r not in ("critic", "manager")), cap=cap)
+    if skills := manager_skill_text():
+        sys = sys + "\n\n" + skills
     user = brief + (f"\n\nThe previous plan failed: {feedback}\nRe-plan around the failure." if feedback else "")
     res = await provider.chat([Message("system", sys), Message("user", user)], model=model, max_tokens=1500)
     return build(brief, parse_json(res.text), cap), res

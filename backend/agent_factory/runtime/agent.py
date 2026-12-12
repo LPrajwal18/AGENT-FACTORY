@@ -19,6 +19,7 @@ from ..interfaces import (Agent, AgentSpec, BudgetDecision, BudgetGovernor, Chat
 from .compress import compact_output, lingua
 
 ROOT = Path(__file__).resolve().parents[3]
+RULE_CHAR_CAP = 10_000  # per skill/rule file in the system prompt
 CONTEXT_TARGET = 32_000  # used when no governor is attached
 CONTEXT_HARD = 100_000
 KEEP_TAIL = 4  # recent messages kept verbatim when compacting
@@ -65,7 +66,15 @@ class LLMAgent:
         return ev
 
     def _system(self) -> str:
-        rules = [(ROOT / r).read_text() for r in self.spec.rules if (ROOT / r).is_file()]
+        rules = []
+        for rel in self.spec.rules:
+            path = ROOT / rel
+            if not path.is_file():
+                continue
+            body = path.read_text()
+            if len(body) > RULE_CHAR_CAP:
+                body = body[:RULE_CHAR_CAP] + "\n\n[skill truncated for context]"
+            rules.append(body)
         return "\n\n".join([self.spec.system_prompt, PLANNING, *rules])
 
     async def run(self, task: str, ctx: RunContext) -> AsyncIterator[TraceEvent]:

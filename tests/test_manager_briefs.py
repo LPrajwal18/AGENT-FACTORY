@@ -294,3 +294,19 @@ def test_build_tolerates_malformed_plans(raw):
     assert bp.agents[-1].role == "critic" and len(bp.agents) <= 9
     assert all(len(c) > 1 for c in bp.success_criteria) and isinstance(bp.memory, dict)
     assert all(f != t for f, t in bp.edges)
+
+
+def test_role_skills_resolve_on_disk():
+    from pathlib import Path
+    from agent_factory.manager.blueprint import hire_spec
+    from agent_factory.manager.roles import ROLE_SKILLS, skill_paths
+    from agent_factory.runtime.agent import ROOT
+
+    assert set(ROLE_SKILLS) >= {"coding", "research", "manager", "critic", "sales"}
+    for role, paths in ROLE_SKILLS.items():
+        for rel in paths:
+            assert (ROOT / rel).is_file(), rel
+    coding = hire_spec("coding", "Dex", 0)
+    assert any(p.endswith("ponytail/AGENTS.md") for p in coding.rules)
+    assert any("test-driven-development" in p for p in coding.rules)
+    assert skill_paths("sales") and (ROOT / skill_paths("sales")[0]).is_file()
