@@ -15,6 +15,8 @@ from typing import Any, Awaitable, Callable
 
 from agent_factory.interfaces import Message, Provider, Tool
 
+from agent_factory.manager.blueprint import Blueprint
+
 from .checks import Case, Report, parse_json, score
 
 IMPROVE_SHARE = 0.15
@@ -82,6 +84,11 @@ def llm_mutator(provider: Provider, model: str) -> Mutator:
             "\n".join(f"- {f}" for f in report.failures()))], model=model, max_tokens=4000)
         cand = parse_json(res.text)
         ok = isinstance(cand, dict) and set(cand) == set(config)
+        if ok:
+            try:  # map coder/implementer/… and drop unknown roles before fleet/company hire
+                cand = Blueprint.from_dict(cand).to_dict()
+            except Exception:
+                cand = config
         return (cand if ok else config), res.usage.total
 
     return mutate

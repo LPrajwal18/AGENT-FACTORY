@@ -133,3 +133,11 @@ def test_base_url_overrides_openai_compatible_endpoint(tmp_path, monkeypatch):
     p, model = providers.from_settings()
     assert (p._url, model, p._embed_model) == ("https://api.proxion.in/v1", "ClaudeSonnet4.6", None)
     assert providers.make("openai", "k")._url == "https://api.openai.com/v1"
+
+
+def test_parse_args_repairs_raw_newlines_in_strings():
+    from agent_factory.providers.common import parse_args
+
+    raw = '{"path": "a.py", "content": "import re' + chr(10) + '_PATTERN = 1"}'
+    got = parse_args(raw)
+    assert got["path"] == "a.py" and got["content"] == "import re" + chr(10) + "_PATTERN = 1"

@@ -10,7 +10,8 @@ from typing import Any
 
 from agent_factory.interfaces import AgentSpec, ChatResult, Message, Provider
 
-from .roles import PONYTAIL, ROLE_SKILLS, ROLES, role_of, roles_for, skill_paths
+from .roles import (PONYTAIL, ROLE_SKILLS, ROLES, ensure_coding_team, role_of, roles_for,
+                    skill_paths)
 
 DEFAULT_BUDGET = 5_000_000  # per-brief cap from the budget decisions
 MIN_SLICE = 30_000  # floor per agent: real team runs used 10-30k tokens each, LLM estimates can be far lower
@@ -26,7 +27,7 @@ Reply with JSON only:
  "memory": {{"long_term": true, "shared": true}},
  "budget": <estimated total tokens, at most {cap}>}}
 Hire as few agents as the job needs; each hire costs budget. Do not hire a critic, one is added automatically.
-For code, Python, pytest, scripts, parsers or implementations hire coding (usually with qa), not research."""
+For code, Python, pytest, scripts, parsers or implementations you MUST hire coding (usually with qa). Never staff research alone for a code deliverable."""
 
 
 @dataclass
@@ -47,7 +48,45 @@ class Blueprint:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Blueprint:
-        return cls(**{**d, "agents": [AgentSpec(**a) for a in d["agents"]]})
+        """Rebuild from JSON (fleet / hillclimb). Aliases like coder→coding; unknown roles are dropped."""
+        agents = []
+        for a in d.get("agents") or []:
+            if not isinstance(a, dict):
+                continue
+            role = role_of(a.get("role"))
+            if not role or role not in ROLES:
+                continue
+            tools = a.get("tools") if isinstance(a.get("tools"), list) and a.get("tools") else list(ROLES[role][1])
+            prompt = a.get("system_prompt") or ROLES[role][0]
+            rules = list(a.get("rules") or [])
+            if role == "coding" and PONYTAIL not in rules:
+                rules = [PONYTAIL, *skill_paths(role), *rules]
+            elif not rules:
+                rules = skill_paths(role)
+            agents.append(AgentSpec(
+                id=str(a.get("id") or f"{role}-{len(agents)}"),
+                name=str(a.get("name") or role.title()),
+                role=role,
+                system_prompt=str(prompt),
+                tools=list(tools),
+                rules=rules,
+                token_slice=int(a.get("token_slice") or 0),
+            ))
+        if not agents:
+            raise ValueError("blueprint has no known agent roles")
+        keep = {a.id for a in agents}
+        return cls(
+            brief=str(d.get("brief") or ""),
+            agents=agents,
+            tasks={k: v for k, v in (d.get("tasks") or {}).items() if k in keep},
+            edges=[[f, t] for f, t in (d.get("edges") or []) if f in keep and t in keep],
+            triggers=list(d.get("triggers") or [{"type": "chat"}]),
+            success_criteria=list(d.get("success_criteria") or []),
+            permissions={k: int(v) for k, v in (d.get("permissions") or {}).items() if k in keep},
+            memory=d.get("memory") if isinstance(d.get("memory"), dict) else {"long_term": True, "shared": True},
+            budget=int(d.get("budget") or DEFAULT_BUDGET),
+            version=int(d.get("version") or 1),
+        )
 
 
 def parse_json(text: str) -> Any:
@@ -96,6 +135,7 @@ def build(brief: str, raw: Any, cap: int = DEFAULT_BUDGET) -> Blueprint:
             if isinstance(t, dict) and (r := role_of(t.get("role"))) and r not in ("critic", "manager")][:MAX_TEAM]
     if not team:
         team = [{"role": r, "task": brief} for r in roles_for(brief)]
+    team = ensure_coding_team(team, brief)[:MAX_TEAM]
     try:  # LLMs send 250000, 250000.0 or "250000"; a bool is not a budget
         budget = 0 if isinstance(raw.get("budget"), bool) else int(raw.get("budget"))
     except (TypeError, ValueError):

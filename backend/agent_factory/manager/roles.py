@@ -7,8 +7,10 @@ PONYTAIL = "rules/ponytail/AGENTS.md"
 # role: (system prompt, tool names from tools.default_registry(), max tool level 0 read .. 3 external write w/ approval)
 ROLES: dict[str, tuple[str, list[str], int]] = {
     "coding": ("You are a senior software engineer. Change code in the workspace with the smallest complete diff, "
-               "run the tests, and report what changed.", ["file_read", "file_list", "file_write", "shell",
-                                                          "github_read", "github_write"], 3),
+               "run the tests, and report what changed. Always create or edit files via file_write/shell — never paste "
+               "a whole module only in chat. Every file_write content must use real newlines between statements "
+               "(import re then a new line before the next name); never glue lines like import re_PATTERN.",
+              ["file_read", "file_list", "file_write", "shell", "github_read", "github_write"], 3),
     "research": ("You are a researcher. Search the web and given sources, cite every claim with a link, and "
                  "summarise findings concisely.", ["web_search", "web_fetch", "http_get", "memory_recall"], 2),
     "data": ("You are a data analyst. Write read-only SQL, check results, and explain them with numbers.",
@@ -73,6 +75,9 @@ def skill_paths(role: str) -> list[str]:
 ALIASES = {
     "coder": "coding", "developer": "coding", "engineer": "coding", "programmer": "coding",
     "swe": "coding", "software engineer": "coding", "software developer": "coding",
+    "implementer": "coding", "implementation": "coding", "builder": "coding", "scripter": "coding",
+    "author": "coding", "writer": "coding", "fullstack": "coding", "full stack": "coding",
+    "backend": "coding", "frontend": "coding",
     "researcher": "research", "scout": "research", "analyst": "data", "data analyst": "data",
     "tester": "qa", "qa engineer": "qa", "quality": "qa", "verifier": "qa", "validator": "qa",
     "pm": "product", "product manager": "product",
@@ -106,3 +111,32 @@ def roles_for(brief: str) -> list[str]:
     if "coding" in picked:
         picked.append("qa")
     return picked
+
+def needs_coding(brief: str) -> bool:
+    """True when the brief is primarily a code/test deliverable (not just research about code)."""
+    return "coding" in roles_for(brief)
+
+
+def ensure_coding_team(team: list[dict], brief: str) -> list[dict]:
+    """Planner sometimes staffs research alone for a Python/pytest brief; force coding (+ qa) so tools exist.
+
+    Only rewrites a research-only team. Other roles (browser, data, …) stay even if the brief also matches
+    coding keywords — templates and deliberate multi-role plans must not be rewritten.
+    """
+    needed = roles_for(brief)
+    if "coding" not in needed:
+        return team
+    have = {t.get("role") for t in team}
+    out = list(team)
+    if "coding" not in have and have <= {"research"} and out:
+        seed = out[0]
+        out = [{"role": "coding", "name": seed.get("name") or "Coder",
+                "task": seed.get("task") or brief, "after": seed.get("after") or []}]
+    have = {t.get("role") for t in out}
+    if "coding" in have and "qa" in needed and "qa" not in have:
+        lead = next((t.get("name") for t in out if t.get("role") == "coding"), "Coder")
+        out.append({"role": "qa", "name": "QA",
+                    "task": "Write and run pytest for the deliverable; report failures with reproduction steps.",
+                    "after": [lead] if lead else []})
+    return out
+

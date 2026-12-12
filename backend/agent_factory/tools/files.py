@@ -121,6 +121,17 @@ def _pdf(p: Path, content: str, rows) -> None:
     pdf.output(str(p))
 
 
+
+def expand_newlines(content: str) -> str:
+    """Models often put literal \n sequences in file_write content; expand when they dominate."""
+    if not isinstance(content, str) or not content:
+        return content if isinstance(content, str) else ""
+    esc, real = content.count('\\n'), content.count('\n')
+    if esc >= 2 and real <= max(1, esc // 4):
+        return (content.replace('\\n', '\n').replace('\\t', '\t').replace('\\r', '\r'))
+    return content
+
+
 @tool("file_write", "Write a file into the run workspace. .xlsx/.csv take `rows` (list of lists, first row header); "
       ".docx/.pdf take `content` (one paragraph per line, '# ' for headings; .pdf also renders `rows` as a table); "
       "anything else writes `content` as text.",
@@ -129,7 +140,7 @@ def _pdf(p: Path, content: str, rows) -> None:
 async def file_write(args, ctx):
     p = in_workspace(ctx, args["path"])
     p.parent.mkdir(parents=True, exist_ok=True)
-    ext, rows, content = p.suffix.lower(), args.get("rows"), args.get("content", "")
+    ext, rows, content = p.suffix.lower(), args.get("rows"), expand_newlines(args.get("content", "") or "")
     if ext == ".xlsx":
         import openpyxl
         wb = openpyxl.Workbook()

@@ -17,6 +17,17 @@ from typing import Any
 from agent_factory.interfaces import Message, Provider, RunContext, Tool, Usage
 
 CHECKS = ("judge", "contains", "tests", "sql", "links")
+
+
+def _unescape_text(s: str) -> str:
+    """Eval fixtures sometimes store needles with literal \\n / \\t sequences from JSON dumps."""
+    if not isinstance(s, str):
+        return ""
+    if "\\n" in s or "\\t" in s or "\\r" in s:
+        return s.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r")
+    return s
+
+
 TEST_RUNNERS = {"pytest", "npm", "pnpm", "yarn", "node", "go", "cargo"}
 
 CASE_PROMPT = """Write eval cases for the deliverable of this brief. Prefer real checks over judgement.
@@ -187,8 +198,9 @@ async def score(cases: list[Case], output: str, *, workspace: str = ".", provide
             if c.check == "links":
                 return Result(c, *await check_links(c.args, output))
             if c.check == "contains":
-                want = [t for t in c.args.get("text") or [] if t]
-                found = [t for t in want if t.lower() in output.lower()]
+                want = [_unescape_text(t) for t in c.args.get("text") or [] if t]
+                hay = _unescape_text(output).lower()
+                found = [t for t in want if t.lower() in hay]
                 return Result(c, len(found) / len(want) if want else 0.0, f"missing {set(want) - set(found)}")
             if provider is None:
                 return Result(c, 0.0, "no judge provider")

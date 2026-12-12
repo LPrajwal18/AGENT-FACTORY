@@ -271,3 +271,17 @@ def test_ingest_folder_and_syncs(env, tmp_path):
                      lambda req: httpx.Response(200, text="synced text"))
     assert asyncio.run(run_syncs(env["reg"], store, env["ctx"])) == ["readme"]
     assert store.added[-1] == ("sync:readme#", "synced text")
+
+
+def test_file_write_expands_literal_newlines(tmp_path):
+    import asyncio
+    from agent_factory.interfaces import RunContext
+    from agent_factory.tools.files import expand_newlines, file_write
+
+    body = 'import re\\n\\n_PATTERN = 1\\n'
+    expanded = expand_newlines(body)
+    assert expanded.startswith('import re\n') and '\n' in expanded
+    ctx = RunContext('r', 'a', str(tmp_path))
+    out = asyncio.run(file_write.run({'path': 'x.py', 'content': body}, ctx))
+    text = (tmp_path / 'x.py').read_text()
+    assert 'wrote' in out and text.splitlines()[0] == 'import re' and '_PATTERN' in text

@@ -43,28 +43,40 @@ function Connectors() {
   const set = (k) => (e) => setInput((i) => ({ ...i, [k]: e.target.value }))
 
   return (
-    <Card title="Connectors" sub="tokens stay in .local/settings.json"
+    <Card title="Connectors" sub="tokens stay in .local/settings.json — never paste them in chat"
       right={list?.some((c) => c.connected) && <button className="btn sm" disabled={!!busy} onClick={async () => {
         const d = await call('sync', 'POST', '/api/connectors/sync')
         if (d) toast(`Synced: ${Object.entries(d.results).map(([k, v]) => v.error ? `${k} failed` : `${k} +${v.added}`).join(', ') || 'no sources configured'}`)
       }}>Sync now</button>}>
       {denied && <div className="small muted">{denied}. Open the app at http://localhost:8790 on this PC to connect accounts.</div>}
+      {list && !list.some((c) => c.connected) && (
+        <div className="muted xs" style={{ marginBottom: 8 }}>
+          Blocked until you save credentials here: Google OAuth client + Connect, or GitHub/Slack tokens.
+          Status below is live; sync and agent tools stay idle while disconnected.
+        </div>
+      )}
       <div className="stack" style={{ gap: 12 }}>
         {list?.map((c) => (
           <div key={c.id}>
             <div className="row small">
               <Icon name={ICONS[c.id]} size={14} /><b>{NAMES[c.id] || c.id}</b>
-              <span className="right">{c.connected ? <Pill tone="ok" dot>{c.account || 'connected'}</Pill> : <Pill>not connected</Pill>}</span>
+              <span className="right">{c.connected
+                ? <Pill tone="ok" dot>{c.account || 'connected'}</Pill>
+                : <Pill tone="warn">{c.id === 'google' && !c.has_client ? 'needs OAuth client' : 'not connected'}</Pill>}</span>
             </div>
             {c.connected ? (
               <div className="row muted xs" style={{ marginTop: 6 }}>
                 since {c.connected_at}
-                {Object.entries(c.sync).map(([k, v]) => <span key={k} className="tag" title={v.error || ''} style={v.error ? { color: 'var(--err)' } : undefined}>{k} · {v.error ? 'error' : `${v.total} items`}</span>)}
+                {Object.entries(c.sync || {}).map(([k, v]) => <span key={k} className="tag" title={v.error || ''} style={v.error ? { color: 'var(--err)' } : undefined}>{k} · {v.error ? 'error' : `${v.total} items`}</span>)}
+                {!Object.keys(c.sync || {}).length && <span className="tag">no sync yet</span>}
                 <button className="btn sm right" disabled={busy === c.id} onClick={() => call(c.id, 'DELETE', `/api/connectors/${c.id}`).then((d) => d && toast(`Disconnected ${c.id}`))}>Disconnect</button>
               </div>
             ) : c.id === 'google' ? (
               c.has_client
-                ? <a className="btn sm primary" style={{ marginTop: 6 }} href="/api/connectors/google/start">Connect Google</a>
+                ? <div className="stack" style={{ gap: 6, marginTop: 6 }}>
+                    <a className="btn sm primary" href="/api/connectors/google/start">Connect Google</a>
+                    <div className="muted xs">Opens Google OAuth; tokens return to this Settings page.</div>
+                  </div>
                 : <div className="stack" style={{ gap: 6, marginTop: 6 }}>
                     <input className="input mono" placeholder="OAuth client id (….apps.googleusercontent.com)" value={input.gid || ''} onChange={set('gid')} />
                     <input className="input mono" type="password" autoComplete="off" placeholder="OAuth client secret" value={input.gsecret || ''} onChange={set('gsecret')} />
@@ -75,10 +87,13 @@ function Connectors() {
                     </div>
                   </div>
             ) : (
-              <div className="row" style={{ marginTop: 6 }}>
-                <input className="input mono" style={{ flex: 1, minWidth: 0 }} type="password" autoComplete="off" placeholder={HINT[c.id]} value={input[c.id] || ''} onChange={set(c.id)} />
-                <button className="btn sm" disabled={busy === c.id || !input[c.id]} onClick={() => call(c.id, 'POST', `/api/connectors/${c.id}`, { token: input[c.id] })
-                  .then((d) => d && (setInput((i) => ({ ...i, [c.id]: '' })), toast(`Connected ${d.account}`)))}>Connect</button>
+              <div className="stack" style={{ gap: 6, marginTop: 6 }}>
+                <div className="row">
+                  <input className="input mono" style={{ flex: 1, minWidth: 0 }} type="password" autoComplete="off" placeholder={HINT[c.id]} value={input[c.id] || ''} onChange={set(c.id)} />
+                  <button className="btn sm" disabled={busy === c.id || !input[c.id]} onClick={() => call(c.id, 'POST', `/api/connectors/${c.id}`, { token: input[c.id] })
+                    .then((d) => d && (setInput((i) => ({ ...i, [c.id]: '' })), toast(`Connected ${d.account}`)))}>Connect</button>
+                </div>
+                <div className="muted xs">Saved only to this PC under .local/settings.json.</div>
               </div>
             )}
             {msg[c.id] && <div className="small" style={{ marginTop: 6, color: 'var(--err)' }}>{msg[c.id]}</div>}

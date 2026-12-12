@@ -93,6 +93,35 @@ def tool_names(tools: list[ToolSpec] | None) -> dict[str, str]:
     return {safe_name(t.name): t.name for t in tools or []}
 
 
+def _escape_raw_newlines(s: str) -> str:
+    """JSON forbids raw newlines inside strings; models sometimes emit them in tool arguments."""
+    out, in_str, esc = [], False, False
+    for ch in s:
+        if in_str:
+            if esc:
+                out.append(ch)
+                esc = False
+            elif ch == '\\':
+                out.append(ch)
+                esc = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            elif ch == '\n':
+                out.append('\\n')
+            elif ch == '\r':
+                out.append('\\r')
+            elif ch == '\t':
+                out.append('\\t')
+            else:
+                out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    return ''.join(out)
+
+
 def parse_args(raw: str) -> dict[str, Any]:
     """Tool-call arguments, repairing common slips (code fences, prose around the object, trailing commas).
     Unrepairable input comes back as {"_raw": raw}; the agent loop asks the model to call again."""
@@ -100,7 +129,7 @@ def parse_args(raw: str) -> dict[str, Any]:
     s = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip())
     if (i := s.find("{")) >= 0 and (j := s.rfind("}")) > i:
         s = s[i:j + 1]
-    candidates += [s, re.sub(r",\s*([}\]])", r"\1", s)]
+    candidates += [s, re.sub(r",\s*([}\]])", r"\1", s), _escape_raw_newlines(s)]
     for c in candidates:
         try:
             args = json.loads(c)

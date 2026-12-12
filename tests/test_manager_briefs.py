@@ -247,6 +247,8 @@ def test_keyword_fallback_matches_whole_words(brief, roles):
     ("Coder", "coding"),
     ("software engineer", "coding"),
     ("developer", "coding"),
+    ("implementer", "coding"),
+    ("builder", "coding"),
     ("Researcher", "research"),
     ("QA engineer", "qa"),
     ("verifier", "qa"),
@@ -259,6 +261,24 @@ def test_role_of_aliases(raw, want):
     from agent_factory.manager.roles import role_of
 
     assert role_of(raw) == want
+
+
+def test_build_forces_coding_for_python_pytest_brief():
+    from agent_factory.manager.blueprint import Blueprint, build
+
+    brief = ("Write a Python function that parses ISO-8601 durations like P1DT2H30M into seconds, "
+             "with pytest tests that pass, and explain the edge cases in three bullets.")
+    # Planner wrongly staffed research alone (live failure mode).
+    bp = build(brief, {"team": [{"role": "research", "name": "Atlas", "task": brief}], "budget": 500_000})
+    roles = [a.role for a in bp.agents]
+    assert "coding" in roles and "qa" in roles and "research" not in roles
+
+    # from_dict maps hillclimb aliases used before company.hire
+    raw = bp.to_dict()
+    raw["agents"][0]["role"] = "implementer"
+    fixed = Blueprint.from_dict(raw)
+    assert fixed.agents[0].role == "coding"
+    assert "file_write" in fixed.agents[0].tools
 
 
 def test_templates_cover_role_families_and_validate():

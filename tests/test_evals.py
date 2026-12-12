@@ -104,3 +104,13 @@ def test_judge_reads_a_reply_cut_off_after_the_score():
 
     s, reason, _ = asyncio.run(judge("table is small", "out", Cut(), "m"))
     assert s == 0.8 and reason.startswith('{"score"')
+
+
+def test_contains_unescapes_fixture_newlines():
+    import asyncio
+    from agent_factory.evals.checks import Case, score
+
+    needle = 'P1DT2H30M\\n90000'
+    output = 'example P1DT2H30M\n90000 seconds'
+    rep = asyncio.run(score([Case('contains', 'iso', {'text': [needle]})], output))
+    assert rep.score == 1.0
