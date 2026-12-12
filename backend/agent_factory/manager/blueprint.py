@@ -24,7 +24,8 @@ Reply with JSON only:
  "success_criteria": ["<checkable criterion>"],
  "memory": {{"long_term": true, "shared": true}},
  "budget": <estimated total tokens, at most {cap}>}}
-Hire as few agents as the job needs; each hire costs budget. Do not hire a critic, one is added automatically."""
+Hire as few agents as the job needs; each hire costs budget. Do not hire a critic, one is added automatically.
+For code, Python, pytest, scripts, parsers or implementations hire coding (usually with qa), not research."""
 
 
 @dataclass

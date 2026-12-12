@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 import json
 import re
 import shlex
@@ -24,6 +26,7 @@ Check types:
 - "links": {"urls": [...]} (empty list = every link in the output) must answer HTTP < 400
 - "contains": {"text": ["must appear", ...]}
 - "judge": {} an LLM grades the output against the description
+Do not invent numeric answers you have not verified (compute carefully, or check for a function name / pytest instead).
 Reply with JSON only: [{"check": "<type>", "description": "<what is checked>", "args": {...}}]. At most 8 cases."""
 
 
@@ -93,7 +96,12 @@ async def check_tests(args: dict, workspace: str) -> tuple[float, str]:
     argv = shlex.split(str(args.get("cmd", "pytest -q")))
     if not _runner_ok(argv):  # cases come from an LLM: only known test runners, never an arbitrary shell
         return 0.0, f"refused command {argv[:1]}"
-    p = await asyncio.create_subprocess_exec(*argv, cwd=workspace, stdout=asyncio.subprocess.PIPE,
+    # API process PATH is often bare; run pytest via this interpreter and put its bin first
+    if Path(argv[0]).name == "pytest":
+        argv = [sys.executable, "-m", "pytest", *argv[1:]]
+    env = os.environ.copy()
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
+    p = await asyncio.create_subprocess_exec(*argv, cwd=workspace, env=env, stdout=asyncio.subprocess.PIPE,
                                              stderr=asyncio.subprocess.STDOUT)
     try:
         out, _ = await asyncio.wait_for(p.communicate(), timeout=float(args.get("timeout", 600)))

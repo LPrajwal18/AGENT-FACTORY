@@ -24,7 +24,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from .interfaces import Message, TraceEvent
 from .manager import ROLES, Blueprint, Manager
-from .manager.roles import PONYTAIL
+from .manager.roles import PONYTAIL, role_of
 from .scheduler.triggers import LOCAL
 
 RANKS = ("junior", "mid", "senior", "lead")
@@ -118,6 +118,7 @@ class Company:
                             (*fields.values(), eid))
 
     def hire(self, role: str, reason: str, brief: str = "") -> dict[str, Any]:
+        role = role_of(role) or role
         if role not in ROLES:
             raise ValueError(f"unknown role {role}")
         n = self.db.execute("SELECT COUNT(*) FROM employees").fetchone()[0]
@@ -148,6 +149,9 @@ class Company:
         ids: dict[str, str] = {}
         agents = []
         for spec in bp.agents:
+            role = role_of(spec.role) or spec.role
+            if role != spec.role:
+                spec = replace(spec, role=role)
             e = self._pick(spec.role, taken, bp.brief)
             taken.add(e["id"])
             ids[spec.id] = e["id"]

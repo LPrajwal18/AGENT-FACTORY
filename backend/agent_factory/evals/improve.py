@@ -25,7 +25,8 @@ Mutator = Callable[[dict, Report], Awaitable[tuple[dict, int]]]  # (best config,
 
 MUTATE_PROMPT = """You improve an AI agent team. Given its config (JSON) and the eval failures, return the full
 config with targeted changes: rewrite system prompts, add/remove tools, or add/remove/re-role agents.
-Keep the same top-level keys. Reply with JSON only."""
+Agent roles must be one of: coding, research, data, support, browser, sales, qa, monitor, product, designer, critic
+(use coding not coder/engineer/developer). Keep the same top-level keys. Reply with JSON only."""
 
 
 class History:

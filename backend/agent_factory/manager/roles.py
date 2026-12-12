@@ -33,7 +33,8 @@ ROLES: dict[str, tuple[str, list[str], int]] = {
 }
 
 KEYWORDS = {  # whole words plus plain inflections ("app" must not match "apply")
-    "coding": ("build", "code", "coding", "app", "api", "script", "website", "fix", "implement", "bug"),
+    "coding": ("build", "code", "coding", "app", "api", "script", "website", "fix", "implement", "bug",
+               "python", "pytest", "function", "parser", "refactor", "unittest", "module", "package"),
     "research": ("research", "find", "compare", "market", r"summar\w*", "competitor", "learn"),
     "data": ("sql", "data", "database", "csv", "excel", "metric", "dashboard", "report"),
     "support": ("support", "customer", "ticket", "faq", "helpdesk"),
@@ -45,10 +46,32 @@ KEYWORDS = {  # whole words plus plain inflections ("app" must not match "apply"
 }
 
 
+# Job-title and slang aliases the planner / hillclimb mutator write instead of ROLES keys.
+ALIASES = {
+    "coder": "coding", "developer": "coding", "engineer": "coding", "programmer": "coding",
+    "swe": "coding", "software engineer": "coding", "software developer": "coding",
+    "researcher": "research", "scout": "research", "analyst": "data", "data analyst": "data",
+    "tester": "qa", "qa engineer": "qa", "quality": "qa", "pm": "product", "product manager": "product",
+    "ux": "designer", "ui designer": "designer",
+}
+
+
 def role_of(raw) -> str | None:
-    """Planner role as written by an LLM ("Research", "data analyst", "QA engineer") -> a ROLES key."""
+    """Planner role as written by an LLM ("Research", "data analyst", "QA engineer", "coder") -> a ROLES key."""
     s = raw.strip().lower() if isinstance(raw, str) else ""
-    return next((r for r in ROLES if s == r or s.startswith(r + " ") or s.startswith(r + "er")), None)
+    if not s:
+        return None
+    if s in ROLES:
+        return s
+    if s in ALIASES:
+        return ALIASES[s]
+    for r in ROLES:
+        if s.startswith(r + " ") or s.startswith(r + "er"):
+            return r
+    for alias, role in ALIASES.items():
+        if s.startswith(alias + " "):
+            return role
+    return None
 
 
 def roles_for(brief: str) -> list[str]:

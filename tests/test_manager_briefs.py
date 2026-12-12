@@ -232,6 +232,7 @@ def test_parse_json_finds_the_payload(text, want):
     ("Apply for the grant", ["research"]),
     ("Approach our leaders with a formal information pack", ["research"]),
     ("Fix the flaky fixture in CI", ["coding", "qa"]),
+    ("Write a Python function with pytest tests", ["coding", "qa"]),
     ("Summarize this PDF and email leads", ["research", "sales"]),
     ("Every day check the uptime of example.com", ["monitor"]),
 ])
@@ -239,6 +240,23 @@ def test_keyword_fallback_matches_whole_words(brief, roles):
     from agent_factory.manager.roles import roles_for
 
     assert roles_for(brief) == roles
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("coder", "coding"),
+    ("Coder", "coding"),
+    ("software engineer", "coding"),
+    ("developer", "coding"),
+    ("Researcher", "research"),
+    ("QA engineer", "qa"),
+    ("data analyst", "data"),
+    ("coding", "coding"),
+    ("not-a-role", None),
+])
+def test_role_of_aliases(raw, want):
+    from agent_factory.manager.roles import role_of
+
+    assert role_of(raw) == want
 
 
 def test_templates_cover_role_families_and_validate():
