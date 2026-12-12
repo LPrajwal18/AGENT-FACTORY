@@ -41,6 +41,19 @@ async def _google_account() -> str:
     return r.json()["emailAddress"]
 
 
+def _ensure_sync_defaults(cid: str) -> None:
+    """After a successful connect, seed sync_sources so Sync now has something to do without a docs dive."""
+    src = dict(settings().get("sync_sources") or {})
+    if cid == "google":
+        src.setdefault("gmail", {})
+        src.setdefault("drive", {})
+    elif cid == "github":
+        src.setdefault("github", list(src.get("github") or []))
+    else:
+        return
+    save_section("sync_sources", src)
+
+
 def status() -> list[dict]:
     s, state = settings(), sync.load_state()
     out = []
@@ -98,6 +111,7 @@ def make_connect_router(store: MemoryStore | None = None) -> APIRouter:
         except Exception:
             raise HTTPException(400, f"{cid} rejected the token") from None
         save_section(cid, {"token": token, "account": account, "connected_at": time.strftime("%Y-%m-%d %H:%M")})
+        _ensure_sync_defaults(cid)
         return _one(cid)
 
     @r.post("/github")
@@ -122,13 +136,20 @@ def make_connect_router(store: MemoryStore | None = None) -> APIRouter:
 
     @r.get("/google/start")
     async def google_start(req: Request):
-        """Step 2: the Connect button navigates here; it redirects to Google's consent screen."""
+        """Step 2: the Connect button navigates here; it redirects to Google's consent screen.
+
+        Pass `?json=1` to get `{"url": ...}` instead of a 302 (LAN UI keeps the token in localStorage and
+        cannot put it on a plain <a href>).
+        """
         local(req)
         if not _one("google")["has_client"]:
             raise HTTPException(400, "save the Google OAuth client first")
         state = secrets.token_urlsafe(24)
         _oauth_states[state] = time.time()
-        return RedirectResponse(f"{google.consent_url(callback_uri(req))}&state={state}")
+        url = f"{google.consent_url(callback_uri(req))}&state={state}"
+        if req.query_params.get("json") == "1":
+            return {"url": url}
+        return RedirectResponse(url)
 
     @r.get("/google/callback")
     async def google_callback(req: Request, code: str = "", state: str = "", error: str = ""):
@@ -142,6 +163,7 @@ def make_connect_router(store: MemoryStore | None = None) -> APIRouter:
             save_section("google", {"refresh_token": await google.exchange_code(code, callback_uri(req))})
             google._token.clear()
             save_section("google", {"account": await _google_account(), "connected_at": time.strftime("%Y-%m-%d %H:%M")})
+            _ensure_sync_defaults("google")
         except Exception:
             return RedirectResponse("/?connect_error=google_exchange#/settings")
         return RedirectResponse("/?connected=google#/settings")

@@ -98,6 +98,7 @@ def test_connect_router(env, monkeypatch):
     assert client.post("/api/connectors/github", json={"token": "ghp_bad"}).status_code == 400
     r = client.post("/api/connectors/github", json={"token": "ghp_good"})
     assert r.json()["connected"] and r.json()["account"] == "ann" and "ghp_good" not in r.text
+    assert base.settings()["sync_sources"]["github"] == []  # seeded so Sync now is ready for owner/repo
     assert client.post("/api/connectors/slack", json={"token": "xoxb-bad"}).status_code == 400
     assert client.post("/api/connectors/slack", json={"token": "xoxb-good"}).json()["account"] == "bot @ acme"
     assert client.get("/api/connectors/github/check").json() == {"ok": True, "account": "ann"}
@@ -110,15 +111,17 @@ def test_connect_router(env, monkeypatch):
     loc = client.get("/api/connectors/google/start").headers["location"]
     state = httpx.URL(loc).params["state"]
     assert loc.startswith("https://accounts.google.com/") and "access_type=offline" in loc
+    assert client.get("/api/connectors/google/start?json=1").json()["url"].startswith("https://accounts.google.com/")
     assert "google_state" in client.get("/api/connectors/google/callback?code=c&state=forged").headers["location"]
     assert client.get(f"/api/connectors/google/callback?code=c&state={state}").headers["location"] == "/?connected=google#/settings"
     listing = client.get("/api/connectors")
     g = next(c for c in listing.json()["connectors"] if c["id"] == "google")
     assert g["connected"] and g["account"] == "ann@x.test" and "r1" not in listing.text
+    assert "gmail" in base.settings()["sync_sources"] and "drive" in base.settings()["sync_sources"]
 
     assert client.post("/api/connectors/sync-sources", json={"jira": []}).status_code == 400
-    assert client.post("/api/connectors/sync-sources", json={"github": []}).json() == {"sync_sources": {"github": []}}
-    assert client.post("/api/connectors/sync").json() == {"results": {}}
+    assert client.post("/api/connectors/sync-sources", json={"github": ["o/r"]}).json() == {"sync_sources": {"github": ["o/r"]}}
+    assert client.post("/api/connectors/sync").json()["results"]  # github:o/r ran against the mock
     assert not client.delete("/api/connectors/google").json()["connected"]
     assert base.settings()["google"] == {"client_id": GOOGLE["client_id"], "client_secret": "s"}  # kept for reconnect
     assert not client.delete("/api/connectors/github").json()["connected"]
