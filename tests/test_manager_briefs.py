@@ -249,6 +249,8 @@ def test_keyword_fallback_matches_whole_words(brief, roles):
     ("developer", "coding"),
     ("Researcher", "research"),
     ("QA engineer", "qa"),
+    ("verifier", "qa"),
+    ("reviewer", "critic"),
     ("data analyst", "data"),
     ("coding", "coding"),
     ("not-a-role", None),

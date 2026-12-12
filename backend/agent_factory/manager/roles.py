@@ -51,8 +51,9 @@ ALIASES = {
     "coder": "coding", "developer": "coding", "engineer": "coding", "programmer": "coding",
     "swe": "coding", "software engineer": "coding", "software developer": "coding",
     "researcher": "research", "scout": "research", "analyst": "data", "data analyst": "data",
-    "tester": "qa", "qa engineer": "qa", "quality": "qa", "pm": "product", "product manager": "product",
-    "ux": "designer", "ui designer": "designer",
+    "tester": "qa", "qa engineer": "qa", "quality": "qa", "verifier": "qa", "validator": "qa",
+    "pm": "product", "product manager": "product",
+    "ux": "designer", "ui designer": "designer", "reviewer": "critic",
 }
 
 
