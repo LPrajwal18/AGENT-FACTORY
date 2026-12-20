@@ -41,10 +41,11 @@ def _thought_sig(obj) -> str:
 
 class OpenAICompat:
     def __init__(self, id: str, base_url: str, api_key: str, *, max_tokens_field: str = "max_tokens",
-                 embed_model: str | None = None, client: httpx.AsyncClient | None = None):
+                 embed_model: str | None = None, client: httpx.AsyncClient | None = None,
+                 headers: dict[str, str] | None = None):
         self.id = id
         self._url = base_url.rstrip("/")
-        self._headers = {"Authorization": f"Bearer {api_key}"}
+        self._headers = {"Authorization": f"Bearer {api_key}", **(headers or {})}
         self._max_field = max_tokens_field
         self._embed_model = embed_model
         self._client = client or httpx.AsyncClient(timeout=TIMEOUT)

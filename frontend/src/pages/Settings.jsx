@@ -8,12 +8,14 @@ const HINT = {
   slack: 'Slack bot token — starts with xoxb-',
 }
 
-// OAuth redirects back to /?connected=google#/settings or /?connect_error=…#/settings
-function oauthResult() {
+// OAuth redirects back to /?connected=google|gemini#/settings or /?connect_error=…#/settings
+function oauthResult(kind) {
   const q = new URLSearchParams(window.location.search)
-  const r = { ok: q.get('connected'), err: q.get('connect_error') }
-  if (r.ok || r.err) window.history.replaceState(null, '', window.location.pathname + window.location.hash)
-  return r
+  const ok = q.get('connected')
+  const err = q.get('connect_error')
+  const mine = (ok && ok === kind) || (err && err.startsWith(`${kind}_`))
+  if (mine) window.history.replaceState(null, '', window.location.pathname + window.location.hash)
+  return mine ? { ok, err } : { ok: null, err: null }
 }
 
 function Connectors() {
@@ -39,7 +41,7 @@ function Connectors() {
   }
 
   useEffect(() => {
-    const o = oauthResult()
+    const o = oauthResult('google')
     if (o.ok) toast(`Connected ${o.ok}`)
     if (o.err) setMsg({ google: `Google did not connect (${o.err.replace('google_', '')}). Save the client again, check the redirect URI, then retry Connect.` })
     load()
@@ -219,6 +221,140 @@ function Connectors() {
   )
 }
 
+function GeminiLogin({ saved, onSaved, onConnected }) {
+  const [info, setInfo] = useState(null)
+  const [denied, setDenied] = useState('')
+  const [input, setInput] = useState({})
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+
+  const load = async () => {
+    const r = await fetch('/api/gemini', { headers: { ...AUTH } }).catch(() => null)
+    if (!r) return
+    if (r.status === 403) {
+      const d = await r.json().catch(() => ({}))
+      return setDenied(d.detail || 'local only')
+    }
+    if (!r.ok) return
+    setDenied('')
+    setInfo(await r.json())
+  }
+
+  useEffect(() => {
+    const o = oauthResult('gemini')
+    if (o.ok) {
+      sessionStorage.setItem('af-gemini-just', '1')
+      toast('Gemini Google account connected')
+      onConnected && onConnected()
+    }
+    if (o.err === 'gemini_account') setMsg('That Google account is not the owner account saved for Gemini.')
+    else if (o.err) setMsg(`Gemini sign-in did not finish (${o.err.replace('gemini_', '')}). Check the redirect URI and try again.`)
+    load().then(async () => {
+      if (o.ok) {
+        const model = (saved?.model || '').startsWith('gemini') ? saved.model : 'gemini-helium'
+        await post('/api/settings', { provider: 'gemini', model, base_url: '' })
+      }
+      if (onSaved) await onSaved()
+    })
+  }, [])
+
+  const set = (k) => (e) => setInput((i) => ({ ...i, [k]: e.target.value }))
+  const redirect = info?.redirect_uri || `${window.location.origin}/api/gemini/callback`
+
+  const call = async (method, url, body) => {
+    setBusy(true); setMsg('')
+    const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json', ...AUTH }, body: body && JSON.stringify(body) }).catch(() => null)
+    const d = r && await r.json().catch(() => ({}))
+    setBusy(false)
+    if (!r?.ok) {
+      setMsg(typeof d?.detail === 'string' ? d.detail : 'Could not reach the server')
+      return null
+    }
+    await load()
+    await onSaved()
+    return d
+  }
+
+  const copyRedirect = async () => {
+    try {
+      await navigator.clipboard.writeText(redirect)
+      toast('Redirect URI copied')
+    } catch {
+      setMsg(`Copy this URI: ${redirect}`)
+    }
+  }
+
+  const start = async () => {
+    setBusy(true); setMsg('')
+    const r = await fetch('/api/gemini/start?json=1', { headers: { ...AUTH } }).catch(() => null)
+    const d = r && await r.json().catch(() => ({}))
+    setBusy(false)
+    if (!r?.ok || !d?.url) {
+      setMsg(d?.detail || 'Could not start Gemini sign-in')
+      return
+    }
+    window.location.href = d.url
+  }
+
+  const ready = saved?.provider === 'gemini' && saved?.gemini_connected && !saved?.base_url
+
+  return (
+    <Card title="Gemini Google sign-in" sub="Cloud Gemini API · not a Gemini app subscription">
+      {denied && <div className="small muted">{denied}. Open http://localhost:8790 on this PC to sign in.</div>}
+      {!denied && (
+        <div className="stack" style={{ gap: 8 }}>
+          <div className="muted xs">
+            Enable the Generative Language API, create a Web OAuth client, add yourself as a test user, then sign in with the Google account that owns that project.
+            Runs bill that Cloud project. The first signed-in account is locked; other Google accounts are refused.
+          </div>
+          <div className="row small">
+            <b>Account</b>
+            <span className="right">{info?.gemini_connected
+              ? <Pill tone="ok" dot>{info.gemini_account || 'connected'}</Pill>
+              : <Pill tone="warn">{info?.gemini_has_client && info?.gemini_project ? 'ready to sign in' : 'setup needed'}</Pill>}</span>
+          </div>
+          {info?.gemini_connected ? (
+            <div className="stack" style={{ gap: 6 }}>
+              <div className="muted xs">Project {info.gemini_project || '—'} · owner {info.gemini_owner || info.gemini_account} · since {info.gemini_connected_at || '—'}</div>
+              <div className="row">
+                <button className="btn sm" disabled={busy} onClick={() => call('DELETE', '/api/gemini').then((d) => d && toast('Gemini sign-in disconnected'))}>Disconnect</button>
+              </div>
+              {!ready && <div className="muted xs">Pick Google Gemini, leave Base URL empty, and Save so briefs use this sign-in.</div>}
+            </div>
+          ) : (
+            <div className="stack" style={{ gap: 6 }}>
+              <label className="field">Google Cloud project id
+                <input className="input mono" value={input.project ?? info?.gemini_project ?? ''} onChange={set('project')} placeholder="my-gemini-project" />
+              </label>
+              <label className="field">Only this Google account (optional)
+                <input className="input mono" value={input.owner ?? info?.gemini_owner ?? ''} onChange={set('owner')} placeholder="you@gmail.com" />
+              </label>
+              <input className="input mono" placeholder={info?.gemini_has_client ? 'Client ID saved · paste to replace' : 'Client ID (….apps.googleusercontent.com)'} value={input.cid || ''} onChange={set('cid')} />
+              <input className="input mono" type="password" autoComplete="off" placeholder={info?.gemini_has_client ? 'Client secret saved · paste to replace' : 'Client secret'} value={input.secret || ''} onChange={set('secret')} />
+              <div className="muted xs" style={{ wordBreak: 'break-all' }}>
+                Authorized redirect URI: <span className="mono">{redirect}</span>{' '}
+                <button type="button" className="btn sm" onClick={copyRedirect}>Copy</button>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <button className="btn sm" disabled={busy || !(input.project || info?.gemini_project)}
+                  onClick={() => call('POST', '/api/gemini/client', {
+                    project_id: (input.project ?? info?.gemini_project ?? '').trim(),
+                    owner_email: (input.owner ?? info?.gemini_owner ?? '').trim(),
+                    client_id: input.cid || '', client_secret: input.secret || '',
+                  }).then((d) => d && (setInput((i) => ({ ...i, secret: '' })), toast('Gemini project saved')))}>
+                  Save project
+                </button>
+                <button className="btn sm primary" disabled={busy || !info?.gemini_has_client || !info?.gemini_project} onClick={start}>Sign in with Google</button>
+              </div>
+            </div>
+          )}
+          {msg && <div className="small" style={{ color: 'var(--err)' }}>{msg}</div>}
+        </div>
+      )}
+    </Card>
+  )
+}
+
 export default function Settings() {
   const [providers, setProviders] = useState([])
   const [saved, setSaved] = useState(null)
@@ -232,7 +368,14 @@ export default function Settings() {
 
   useEffect(() => {
     Promise.all([fetch('/api/providers').then((r) => r.json()), fetch('/api/settings').then((r) => r.json())]).then(([p, s]) => {
-      setProviders(p); setSaved(s); setProvider(s.provider); setModel(s.model); setFolder(s.watch_folder || ''); setEmb(s.embeddings || 'local'); setBaseUrl(s.base_url || '')
+      setProviders(p); setSaved(s); setFolder(s.watch_folder || ''); setEmb(s.embeddings || 'local'); setBaseUrl(s.base_url || '')
+      if (sessionStorage.getItem('af-gemini-just')) {
+        sessionStorage.removeItem('af-gemini-just')
+        const gem = p.find((x) => x.id === 'gemini')
+        setProvider('gemini'); setModel(gem?.models?.[0] || 'gemini-helium'); setBaseUrl('')
+      } else {
+        setProvider(s.provider); setModel(s.model)
+      }
     })
   }, [])
 
@@ -247,6 +390,13 @@ export default function Settings() {
     }
     setError(''); setSaved(r); setKey(''); toast('Saved to .local/settings.json')
   }
+
+  const reloadSaved = async () => {
+    const s = await fetch('/api/settings').then((r) => r.json()).catch(() => null)
+    if (s) setSaved(s)
+  }
+
+  const ready = saved?.has_key || (saved?.provider === 'gemini' && saved?.gemini_connected && !saved?.base_url)
 
   return (
     <>
@@ -291,9 +441,10 @@ export default function Settings() {
             </div>
             <div className="row muted xs" style={{ marginTop: 10 }}>
               <Icon name="lock" size={12} />Saved to <span className="mono">{saved?.stored_at || '.local/settings.json'}</span>. Never logged, never sent to chat or prompts.
-              <span className="right">{saved?.has_key ? <Pill tone="ok" dot>key stored {saved.key_hint}</Pill> : <Pill>no key</Pill>}</span>
+              <span className="right">{ready ? <Pill tone="ok" dot>{saved?.has_key ? `key stored ${saved.key_hint}` : 'Gemini signed in'}</Pill> : <Pill>no key</Pill>}</span>
             </div>
           </Card>
+          <GeminiLogin saved={saved} onSaved={reloadSaved} onConnected={() => { setProvider('gemini'); setModel((m) => (m || '').startsWith('gemini') ? m : 'gemini-helium'); setBaseUrl('') }} />
           <Card title="Watched folder" sub="indexed into memory and kept up to date">
             <label className="field">Folder on this machine (WSL path, e.g. /home/you/AgentFactory/inbox)
               <input className="input mono" value={folder} onChange={(e) => { setFolder(e.target.value); setError('') }} placeholder="leave empty to stop watching" />
@@ -319,7 +470,7 @@ export default function Settings() {
               <span className="k">Budget</span><span><a href="#/budget" style={{ color: 'var(--accent-2)' }}>Build pool 500M → governor</a></span>
             </div>
           </Card>
-          <div className="empty-hint small">{saved?.has_key ? 'Briefs run on this provider and model.' : 'No key yet: briefs are refused until you save one. Screens show demo data until then.'}</div>
+          <div className="empty-hint small">{ready ? 'Briefs run on this provider and model.' : 'No key or Gemini sign-in yet: briefs are refused until you save one. Screens show demo data until then.'}</div>
         </div>
       </div>
     </>
