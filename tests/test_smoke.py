@@ -29,8 +29,14 @@ def test_api_and_settings_roundtrip(tmp_path, monkeypatch):
     assert c.post("/api/settings", json={"provider": "openai", "model": "m", "base_url": "ftp://x"}).status_code == 400
     assert c.post("/api/settings", json={"provider": "openai", "model": "m", "base_url": "https://x",
                                          "embeddings": "provider"}).status_code == 400  # a proxy's embeddings are unknown
-    ids = {p["id"] for p in c.get("/api/providers").json()}
-    assert "gemini" in ids
+    providers = {p["id"]: p for p in c.get("/api/providers").json()}
+    assert "gemini" in providers
+    # Official Generative Language API / OpenAI-compat model codes (ai.google.dev models list, Dec 2026).
+    assert providers["gemini"]["models"] == [
+        "gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite",
+    ]
+    assert "gemini-2.5-flash" not in providers["gemini"]["models"]
+    assert "gemini-2.5-pro" not in providers["gemini"]["models"]
     r = c.post("/api/settings", json={"provider": "gemini", "model": "gemini-helium", "api_key": "AIza-test-12345678",
                                       "base_url": ""}).json()
     assert r["provider"] == "gemini" and r["model"] == "gemini-helium" and r["has_key"] and r["key_hint"] == "…5678"
