@@ -7,7 +7,7 @@ vercel/commerce storefront, and public web pages.
 PROVIDERS = [
     {"id": "anthropic", "name": "Anthropic Claude", "models": ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"], "docs": "console.anthropic.com"},
     {"id": "openai", "name": "OpenAI", "models": ["gpt-5", "gpt-5-mini", "o4-mini"], "docs": "platform.openai.com"},
-    {"id": "gemini", "name": "Google Gemini", "models": ["gemini-2.5-pro", "gemini-2.5-flash"], "docs": "aistudio.google.com"},
+    {"id": "gemini", "name": "Google Gemini", "models": ["gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite"], "docs": "aistudio.google.com"},
     {"id": "deepseek", "name": "DeepSeek", "models": ["deepseek-chat", "deepseek-reasoner"], "docs": "platform.deepseek.com"},
     {"id": "qwen", "name": "Qwen (DashScope)", "models": ["qwen3-max", "qwen3-coder-plus"], "docs": "dashscope.aliyun.com"},
     {"id": "openrouter", "name": "OpenRouter", "models": ["anthropic/claude-sonnet-4.5", "openai/gpt-5", "qwen/qwen3-coder", "deepseek/deepseek-r1"], "docs": "openrouter.ai"},

@@ -1,3 +1,5 @@
+import json
+
 from fastapi.testclient import TestClient
 
 from agent_factory import interfaces
@@ -27,6 +29,16 @@ def test_api_and_settings_roundtrip(tmp_path, monkeypatch):
     assert c.post("/api/settings", json={"provider": "openai", "model": "m", "base_url": "ftp://x"}).status_code == 400
     assert c.post("/api/settings", json={"provider": "openai", "model": "m", "base_url": "https://x",
                                          "embeddings": "provider"}).status_code == 400  # a proxy's embeddings are unknown
+    ids = {p["id"] for p in c.get("/api/providers").json()}
+    assert "gemini" in ids
+    r = c.post("/api/settings", json={"provider": "gemini", "model": "gemini-helium", "api_key": "AIza-test-12345678",
+                                      "base_url": ""}).json()
+    assert r["provider"] == "gemini" and r["model"] == "gemini-helium" and r["has_key"] and r["key_hint"] == "…5678"
+    assert "api_key" not in r and "AIza-test" not in str(r)
+    got = c.get("/api/settings").json()
+    assert got["provider"] == "gemini" and "api_key" not in got and "AIza-test" not in str(got)
+    stored = json.loads((tmp_path / "settings.json").read_text())
+    assert stored["api_key"] == "AIza-test-12345678" and stored["provider"] == "gemini"
 
 
 def test_interfaces_import():

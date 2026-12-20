@@ -16,6 +16,7 @@ class ToolCall:
     id: str
     name: str
     args: dict[str, Any]
+    extra: dict[str, Any] = field(default_factory=dict)  # vendor extras, e.g. Gemini thought_signature
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Message:
     name: str | None = None  # tool name when role == "tool"
     tool_call_id: str | None = None
     tool_calls: list[ToolCall] = field(default_factory=list)  # assistant turns that requested tools
+    extra: dict[str, Any] = field(default_factory=dict)  # vendor extras replayed on the next turn
 
 
 @dataclass
@@ -45,6 +47,7 @@ class ChatResult:
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     model: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)  # vendor extras for the assistant turn
 
 
 @dataclass

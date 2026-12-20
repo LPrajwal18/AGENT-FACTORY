@@ -274,12 +274,12 @@ export default function Settings() {
               </label>
               <label className="field">API key
                 <input className="input mono" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)}
-                  placeholder={saved?.has_key ? `stored ${saved.key_hint} · leave blank to keep` : 'paste key'} />
+                  placeholder={saved?.has_key ? `stored ${saved.key_hint} · leave blank to keep` : (provider === 'gemini' ? 'Gemini API key from aistudio.google.com' : 'paste key')} />
               </label>
               {provider !== 'anthropic' && (
                 <label className="field">Base URL (OpenAI-compatible proxy, optional)
                   <input className="input mono" value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setError('') }}
-                    placeholder="default endpoint · e.g. https://api.proxion.in/v1" />
+                    placeholder={provider === 'gemini' ? 'default · https://generativelanguage.googleapis.com/v1beta/openai' : 'default endpoint · e.g. https://api.proxion.in/v1'} />
                 </label>
               )}
               <label className="field">Embeddings (memory search)

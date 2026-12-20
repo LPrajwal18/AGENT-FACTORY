@@ -122,6 +122,42 @@ def test_from_settings(tmp_path, monkeypatch):
     assert p.id == "deepseek" and model == "deepseek-chat"
     for pid in ("anthropic", "openai", "gemini", "qwen", "openrouter"):
         assert providers.make(pid, "k").id == pid
+    (tmp_path / "settings.json").write_text(json.dumps({"provider": "gemini", "model": "gemini-helium", "api_key": "k"}))
+    p, model = providers.from_settings()
+    assert p.id == "gemini" and model == "gemini-helium"
+    assert p._url == "https://generativelanguage.googleapis.com/v1beta/openai"
+
+
+def test_gemini_calls_google_and_replays_thought_signatures():
+    events = [
+        {"choices": [{"delta": {"content": [{"type": "text", "text": "ok"}],
+                                "tool_calls": [{"index": 0, "id": "g1", "function": {"name": "sql_query", "arguments": '{"q":"select 1"}'},
+                                                "extra_content": {"google": {"thought_signature": "sig-tool"}}}]}}]},
+        {"choices": [{"delta": {"extra_content": {"google": {"thought_signature": "sig-msg"}}}}]},
+        {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 4}},
+    ]
+    seen = []
+    p = providers.make("gemini", "gem-secret-key")
+    p._client = sse_client(events, seen)
+    r = asyncio.run(p.chat([Message("user", "hi")], model="gemini-helium", tools=[TOOL]))
+    assert p.id == "gemini" and p._url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert r.text == "ok" and r.extra["thought_signature"] == "sig-msg"
+    assert r.tool_calls[0].extra["thought_signature"] == "sig-tool"
+    headers, body = seen[0]
+    assert headers["authorization"] == "Bearer gem-secret-key"
+    assert body["model"] == "gemini-helium" and body["max_tokens"] == 16384
+    assert "gem-secret" not in repr(p)
+
+    seen2 = []
+    p._client = sse_client([{"choices": [{"delta": {"content": "done"}}]}], seen2)
+    history = [Message("user", "hi"),
+               Message("assistant", "ok", tool_calls=r.tool_calls, extra=r.extra),
+               Message("tool", "1", name="sql.query", tool_call_id="g1")]
+    asyncio.run(p.chat(history, model="gemini-helium", tools=[TOOL], max_tokens=20000))
+    replay = seen2[0][1]
+    assert replay["max_tokens"] == 20000
+    assert replay["messages"][1]["extra_content"]["google"]["thought_signature"] == "sig-msg"
+    assert replay["messages"][1]["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "sig-tool"
 
 
 def test_base_url_overrides_openai_compatible_endpoint(tmp_path, monkeypatch):

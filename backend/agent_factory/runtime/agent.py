@@ -143,7 +143,7 @@ class LLMAgent:
             if not res.tool_calls:
                 yield self._ev(ctx, "run.end", t0, data={"output": res.text, "steps": step + 1})
                 return
-            msgs.append(Message("assistant", res.text, tool_calls=res.tool_calls))
+            msgs.append(Message("assistant", res.text, tool_calls=res.tool_calls, extra=res.extra))
             for call in res.tool_calls:
                 out = None
                 async for ev in self._tool(call, ctx):
