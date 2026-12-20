@@ -1,6 +1,6 @@
 # UI ↔ API contract
 
-The UI loads `GET /api/session` (scripted mock) first, then asks each live endpoint below. Any section whose endpoint answers `2xx` JSON replaces the mock section; anything else keeps the mock. The sidebar shows a green dot on screens that are live.
+The UI loads `GET /api/session` (scripted mock) first, then asks each live endpoint below. Any section whose endpoint answers `2xx` JSON replaces the mock section; anything else keeps the mock. The sidebar shows a green dot on screens that are live. After a restart, brief screens answer 200 with the last persisted team or an empty live payload so they do not keep the mock.
 
 Shapes: each live endpoint returns **the same shape as that key in `/api/session`** (see `backend/agent_factory/api/mock_session.py`), or a module's native shape plus an adapter in `frontend/src/live.js` (the budget screen already adapts `BudgetGovernor.snapshot()` as is). Missing fields fall back to mock values only where an adapter says so.
 

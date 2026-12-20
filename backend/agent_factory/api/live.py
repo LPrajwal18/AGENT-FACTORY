@@ -1,8 +1,10 @@
 """Live routes backed by the real modules (docs/UI-API.md). Each returns its session key's shape from
-`mock_session.py`; routes answer 404 until there is real data, so the UI keeps the mock for that screen.
+`mock_session.py`. A missing in-memory brief loads the last persisted fleet or trace view, or an empty live
+payload, so a restart does not 404 Team/Blueprint/Build and send the UI back to the scripted mock.
 
 Several briefs can run at once (setting `max_concurrent`, default 2; the rest queue). Routes that show one brief
 take `?session=<id>` and default to the newest. Approvals wait in memory until the owner answers.
+Restored views are read-only: they are not inserted into `Factory.sessions`, so approve/edit still need a live brief.
 """
 
 from __future__ import annotations
@@ -460,6 +462,160 @@ def session(*keys: str, sid: str | None = None) -> dict:
     return s
 
 
+MANAGER = {"id": "manager", "name": "Manager", "role": "CEO / Manager", "kind": "manager", "color": COLOR["manager"],
+           "why": "Plans the team, merges results, owns budget and approvals.", "tools": [], "x": 420, "y": 0}
+LEVELS = {0: "Read", 1: "Sandbox write", 2: "Network (allowlist)", 3: "External write", 4: "Never"}
+PROMOTION = "Auto-promote when the score improves on the full suite (self-improve spends at most 15% of the brief)."
+
+
+def last_persisted() -> dict[str, Any] | None:
+    """Read-only view of the newest fleet team or last manager plan. Not a mutable session."""
+    f = factory()
+    for t in f.fleet.teams():
+        try:
+            version, bp = f.fleet.active(t["id"])
+        except (KeyError, IndexError, ValueError):
+            continue
+        row = f.fleet.db.execute(
+            "SELECT run_id, started, ok, error FROM fleet_runs WHERE team_id = ? ORDER BY started DESC LIMIT 1",
+            (t["id"],)).fetchone()
+        return {"id": t["id"], "brief": bp.brief, "status": "failed" if row and not row[2] else "done",
+                "run_id": row[0] if row else None, "error": (row[3] if row and not row[2] else None),
+                "version": version, "team": t["id"], "template": t.get("template") or "", "source": "fleet",
+                "started": int(row[1] * 1000) if row and row[1] else None, "blueprint": bp, "log": [], "output": None}
+    for run in f.store.runs(50):
+        for _, ev in reversed(f.store.events(run["run_id"])):
+            if ev.type != "plan" or ev.agent_id != "manager" or not isinstance(ev.data.get("blueprint"), dict):
+                continue
+            try:
+                bp = Blueprint.from_dict(ev.data["blueprint"])
+            except (ValueError, TypeError, KeyError):
+                continue
+            return {"id": run["run_id"], "brief": bp.brief, "status": "failed" if run["status"] == "failed" else "done",
+                    "run_id": run["run_id"], "error": None, "version": bp.version, "team": None, "template": "",
+                    "source": "trace", "started": run.get("started_ms"), "blueprint": bp, "log": [], "output": None}
+    return None
+
+
+def shown(*keys: str, sid: str | None = None) -> dict | None:
+    """In-memory session when this process has briefs; otherwise the last persisted view."""
+    f = factory()
+    if sid or f.sessions:
+        return session(*keys, sid=sid)
+    s = last_persisted()
+    if s and not any(s.get(k) is None for k in keys):
+        return s
+    return None
+
+
+def blueprint_payload(bp: Blueprint) -> dict:
+    names = {a.id: a.name for a in bp.agents}
+    return {
+        "version": f"bp-{bp.version}",
+        "triggers": [{"type": t["type"], "detail": t.get("cron") or t["type"], "enabled": True} for t in bp.triggers],
+        "memory": [{"layer": "Short-term", "detail": "Per-agent context, 32k target, rolling summaries", "lib": "built-in"}]
+                  + [{"layer": "Long-term (per agent)", "detail": "Facts extracted after each run", "lib": "mem0 + LanceDB"}] * bp.memory.get("long_term", False)
+                  + [{"layer": "Team knowledge base", "detail": "Markdown vault", "lib": "basic-memory format"}] * bp.memory.get("shared", False),
+        "permissions": [{"level": lv, "name": LEVELS[lv], "desc": "",
+                         "agents": [names[a] for a, m in bp.permissions.items() if m >= lv],
+                         "approval": lv >= 3} for lv in range(5)],
+        "success": bp.success_criteria,
+        "budget": {"cap": bp.budget, "alert": 0.8, "max_steps": 20, "max_wall_minutes": 60},
+    }
+
+
+def empty_blueprint() -> dict:
+    return {"version": "bp-0", "triggers": [], "memory": [], "success": [],
+            "permissions": [{"level": lv, "name": LEVELS[lv], "desc": "", "agents": [], "approval": lv >= 3}
+                            for lv in range(5)],
+            "budget": {"cap": 0, "alert": 0.8, "max_steps": 20, "max_wall_minutes": 60}}
+
+
+def team_payload(bp: Blueprint, run_id: str = "") -> dict:
+    fired = {ev.agent_id for _, ev in factory().store.events(run_id or "")
+             if ev.type == "plan" and ev.name == "fire"}
+    depth: dict[str, int] = {}
+    for a in bp.agents:  # longest chain of `after` edges decides the row
+        depth[a.id] = 1 + max([depth.get(f, 0) for f, t in bp.edges if t == a.id] or [0])
+    critic_row = max(depth.values() or [0]) + 1
+    rows: dict[int, int] = {}
+    agents = [dict(MANAGER)]
+    for a in bp.agents:
+        row = critic_row if a.role == "critic" else depth[a.id]
+        col = rows[row] = rows.get(row, -1) + 1
+        kind = KIND.get(a.role, a.role)
+        agents.append({"id": a.id, "name": a.name, "role": a.role.title(), "kind": kind, "color": COLOR.get(kind, "#64748b"),
+                       "why": bp.tasks.get(a.id, ""), "tools": a.tools, "x": 140 + col * 240, "y": row * 150,
+                       **({"status": "fired", "badge": "fired"} if a.id in fired else {})})
+    edges = [{"id": f"e{i}", "source": f, "target": t, "label": "handoff", "kind": "handoff"} for i, (f, t) in enumerate(bp.edges)]
+    roots = [a.id for a in bp.agents if a.role != "critic" and not any(t == a.id for _, t in bp.edges)]
+    edges += [{"id": f"m{i}", "source": "manager", "target": r, "label": "task", "kind": "parallel" if len(roots) > 1 else "handoff"}
+              for i, r in enumerate(roots)]
+    edges += [{"id": f"c{a.id}", "source": a.id, "target": "manager", "label": "review", "kind": "debate"}
+              for a in bp.agents if a.role == "critic"]
+    return {"agents": agents, "edges": edges, "not_hired": [], **factory().company.team_payload()}
+
+
+def empty_team() -> dict:
+    return {"agents": [dict(MANAGER)], "edges": [], "not_hired": [], **factory().company.team_payload()}
+
+
+def ladder_payload() -> list:
+    tools = sorted(factory().registry.tools.values(), key=lambda t: (t.spec.level, t.spec.name))
+    return [{"tool": t.spec.name, "level": t.spec.level, "scope": LADDER.get(t.spec.level, ""),
+             "status": "blocked" if t.spec.level >= 4 else "granted",
+             "approval": "per call" if t.spec.level == 3 else ("never auto" if t.spec.level >= 4 else "none")}
+            for t in tools]
+
+
+def output_rows(run_id: str | None, text: str | None = None) -> list:
+    f, out = factory(), []
+    if text:
+        out.append({"kind": "doc", "title": "Final deliverable", "by": "manager", "detail": text[:160],
+                    "file": "", "status": "ready", "text": text})
+    if run_id:
+        for _, ev in f.store.events(run_id):
+            if ev.type == "run.end" and ev.agent_id != "manager" and ev.data.get("output"):
+                out.append({"kind": "doc", "title": f"{ev.agent_id} result", "by": ev.agent_id,
+                            "detail": ev.data["output"][:160], "file": "", "status": "ready", "text": ev.data["output"]})
+            elif ev.type == "run.end" and ev.agent_id == "manager" and ev.data.get("output") and not text:
+                out.append({"kind": "doc", "title": "Final deliverable", "by": "manager",
+                            "detail": ev.data["output"][:160], "file": "", "status": "ready", "text": ev.data["output"]})
+        ws = f.dir / "runs" / run_id
+        for p in sorted(ws.rglob("*")) if ws.exists() else []:
+            if p.is_file():
+                out.append({"kind": "file", "title": p.name, "by": "team", "detail": f"{p.stat().st_size:,} bytes",
+                            "file": str(p.relative_to(f.dir)), "status": "ready"})
+    return out
+
+
+def evals_payload(s: dict) -> dict:
+    f = factory()
+    rep = s.get("report")
+    cats: dict[str, dict] = {}
+    if rep:
+        for r in rep.results:
+            c = cats.setdefault(r.case.check, {"name": r.case.check, "cases": 0, "pass": 0})
+            c["cases"] += 1
+            c["pass"] += r.score >= 1
+    run_id = s.get("run_id") or ""
+    changes = [{"v": f"v{s.get('version', 1)}", "action": {"fire": "fired", "hire": "hired"}[ev.name], "agent": ev.agent_id,
+                "reason": f"score {ev.data['score']:.2f}" if "score" in ev.data else ev.data.get("role", "")}
+               for _, ev in f.store.events(run_id) if ev.type == "plan" and ev.name in ("fire", "hire")]
+    return {
+        "suite": f"{s['id']}@{len(rep.results)}" if rep else f"{s.get('id') or 'none'}@0",
+        "categories": list(cats.values()),
+        "iterations": [{"v": f"v{v['version']}", "score": round(v["score"], 3), "cost": 0.0,
+                        "change": "baseline" if v["version"] == 1 else "hillclimb candidate", "kept": v["promoted"]}
+                       for v in (f.history.versions(s["team"]) if s.get("team") else [])],
+        "promotion": PROMOTION,
+        "team_changes": changes,
+        "failures": [{"id": f"f{i}", "case": r.case.description, "agent": "team", "expected": r.case.check,
+                      "got": r.detail or f"score {r.score:.2f}", "trace": []}
+                     for i, r in enumerate(rep.results) if r.score < 1] if rep else [],
+    }
+
+
 def brief_row(s: dict) -> dict:
     return {k: s.get(k) for k in ("id", "brief", "status", "run_id", "error", "version", "team", "template",
                                   "source", "started")}
@@ -520,7 +676,10 @@ async def list_briefs() -> list:
 
 @router.get("/briefs/current")
 async def current_brief(sid: str | None = SID) -> dict:
-    return brief_row(session(sid=sid))
+    s = shown(sid=sid)
+    if not s:
+        raise HTTPException(404, "no live data yet")
+    return brief_row(s)
 
 
 @router.post("/briefs/{sid}/cancel")
@@ -572,53 +731,18 @@ async def edit_blueprint(body: BlueprintEdit, sid: str | None = SID) -> dict:
 
 @router.get("/blueprint")
 async def blueprint(sid: str | None = SID) -> dict:
-    s = session("blueprint", sid=sid)
-    bp = s["blueprint"]
-    names = {a.id: a.name for a in bp.agents}
-    levels = {0: "Read", 1: "Sandbox write", 2: "Network (allowlist)", 3: "External write", 4: "Never"}
-    return {
-        "version": f"bp-{bp.version}",
-        "triggers": [{"type": t["type"], "detail": t.get("cron") or t["type"], "enabled": True} for t in bp.triggers],
-        "memory": [{"layer": "Short-term", "detail": "Per-agent context, 32k target, rolling summaries", "lib": "built-in"}]
-                  + [{"layer": "Long-term (per agent)", "detail": "Facts extracted after each run", "lib": "mem0 + LanceDB"}] * bp.memory.get("long_term", False)
-                  + [{"layer": "Team knowledge base", "detail": "Markdown vault", "lib": "basic-memory format"}] * bp.memory.get("shared", False),
-        "permissions": [{"level": lv, "name": levels[lv], "desc": "",
-                         "agents": [names[a] for a, m in bp.permissions.items() if m >= lv],
-                         "approval": lv >= 3} for lv in range(5)],
-        "success": bp.success_criteria,
-        "budget": {"cap": bp.budget, "alert": 0.8, "max_steps": 20, "max_wall_minutes": 60},
-    }
+    s = shown("blueprint", sid=sid)
+    return blueprint_payload(s["blueprint"]) if s else empty_blueprint()
 
 
 @router.get("/team")
 async def team(sid: str | None = SID) -> dict:
     """The brief's team as staffed from the roster (employee ids once its run starts), plus the company's
     `org`, `roster` and `hiring_log`."""
-    s = session("blueprint", sid=sid)
-    bp = s.get("staffed") or s["blueprint"]
-    fired = {ev.agent_id for _, ev in factory().store.events(s.get("run_id") or "")
-             if ev.type == "plan" and ev.name == "fire"}
-    depth: dict[str, int] = {}
-    for a in bp.agents:  # longest chain of `after` edges decides the row
-        depth[a.id] = 1 + max([depth.get(f, 0) for f, t in bp.edges if t == a.id] or [0])
-    critic_row = max(depth.values()) + 1
-    rows: dict[int, int] = {}
-    agents = [{"id": "manager", "name": "Manager", "role": "CEO / Manager", "kind": "manager", "color": COLOR["manager"],
-               "why": "Plans the team, merges results, owns budget and approvals.", "tools": [], "x": 420, "y": 0}]
-    for a in bp.agents:
-        row = critic_row if a.role == "critic" else depth[a.id]
-        col = rows[row] = rows.get(row, -1) + 1
-        kind = KIND.get(a.role, a.role)
-        agents.append({"id": a.id, "name": a.name, "role": a.role.title(), "kind": kind, "color": COLOR.get(kind, "#64748b"),
-                       "why": bp.tasks.get(a.id, ""), "tools": a.tools, "x": 140 + col * 240, "y": row * 150,
-                       **({"status": "fired", "badge": "fired"} if a.id in fired else {})})
-    edges = [{"id": f"e{i}", "source": f, "target": t, "label": "handoff", "kind": "handoff"} for i, (f, t) in enumerate(bp.edges)]
-    roots = [a.id for a in bp.agents if a.role != "critic" and not any(t == a.id for _, t in bp.edges)]
-    edges += [{"id": f"m{i}", "source": "manager", "target": r, "label": "task", "kind": "parallel" if len(roots) > 1 else "handoff"}
-              for i, r in enumerate(roots)]
-    edges += [{"id": f"c{a.id}", "source": a.id, "target": "manager", "label": "review", "kind": "debate"}
-              for a in bp.agents if a.role == "critic"]
-    return {"agents": agents, "edges": edges, "not_hired": [], **factory().company.team_payload()}
+    s = shown("blueprint", sid=sid)
+    if not s:
+        return empty_team()
+    return team_payload(s.get("staffed") or s["blueprint"], s.get("run_id") or "")
 
 
 # --- runs, traces, approvals ------------------------------------------------
@@ -718,13 +842,11 @@ LADDER = {0: "read", 1: "sandbox write", 2: "network (allowlist)", 3: "external 
 
 @router.get("/build")
 async def build(sid: str | None = SID) -> dict:
-    f, s = factory(), session(sid=sid)
-    tools = sorted(f.registry.tools.values(), key=lambda t: (t.spec.level, t.spec.name))
-    return {"log": s["log"],
-            "ladder": [{"tool": t.spec.name, "level": t.spec.level, "scope": LADDER.get(t.spec.level, ""),
-                        "status": "blocked" if t.spec.level >= 4 else "granted",
-                        "approval": "per call" if t.spec.level == 3 else ("never auto" if t.spec.level >= 4 else "none")}
-                       for t in tools]}
+    f = factory()
+    if sid or f.sessions:
+        s = session(sid=sid)
+        return {"log": s["log"], "ladder": ladder_payload()}
+    return {"log": [], "ladder": ladder_payload()}
 
 
 @router.get("/build/events")
@@ -768,49 +890,25 @@ async def answer_approval(aid: str, body: ApprovalIn) -> dict:
 
 @router.get("/outputs")
 async def outputs(sid: str | None = SID) -> list:
-    f, s = factory(), session("run_id", sid=sid)
-    out = []
-    if s.get("output"):
-        out.append({"kind": "doc", "title": "Final deliverable", "by": "manager", "detail": s["output"][:160],
-                    "file": "", "status": "ready", "text": s["output"]})
-    for _, ev in f.store.events(s["run_id"]):
-        if ev.type == "run.end" and ev.agent_id != "manager" and ev.data.get("output"):
-            out.append({"kind": "doc", "title": f"{ev.agent_id} result", "by": ev.agent_id,
-                        "detail": ev.data["output"][:160], "file": "", "status": "ready", "text": ev.data["output"]})
-    ws = f.dir / "runs" / s["run_id"]
-    for p in sorted(ws.rglob("*")) if ws.exists() else []:
-        if p.is_file():
-            out.append({"kind": "file", "title": p.name, "by": "team", "detail": f"{p.stat().st_size:,} bytes",
-                        "file": str(p.relative_to(f.dir)), "status": "ready"})
-    if not out:
-        raise HTTPException(404, "no outputs yet")
-    return out
+    f = factory()
+    if sid or f.sessions:
+        s = session("run_id", sid=sid)
+        out = output_rows(s["run_id"], s.get("output"))
+        if not out:
+            raise HTTPException(404, "no outputs yet")
+        return out
+    p = last_persisted()
+    return output_rows(p.get("run_id") if p else None)
 
 
 @router.get("/evals")
 async def evals(sid: str | None = SID) -> dict:
-    f, s = factory(), session("report", sid=sid)
-    rep = s["report"]
-    cats: dict[str, dict] = {}
-    for r in rep.results:
-        c = cats.setdefault(r.case.check, {"name": r.case.check, "cases": 0, "pass": 0})
-        c["cases"] += 1
-        c["pass"] += r.score >= 1
-    changes = [{"v": f"v{s.get('version', 1)}", "action": {"fire": "fired", "hire": "hired"}[ev.name], "agent": ev.agent_id,
-                "reason": f"score {ev.data['score']:.2f}" if "score" in ev.data else ev.data.get("role", "")}
-               for _, ev in f.store.events(s["run_id"]) if ev.type == "plan" and ev.name in ("fire", "hire")]
-    return {
-        "suite": f"{s['id']}@{len(rep.results)}",
-        "categories": list(cats.values()),
-        "iterations": [{"v": f"v{v['version']}", "score": round(v["score"], 3), "cost": 0.0,
-                        "change": "baseline" if v["version"] == 1 else "hillclimb candidate", "kept": v["promoted"]}
-                       for v in (f.history.versions(s["team"]) if s.get("team") else [])],
-        "promotion": "Auto-promote when the score improves on the full suite (self-improve spends at most 15% of the brief).",
-        "team_changes": changes,
-        "failures": [{"id": f"f{i}", "case": r.case.description, "agent": "team", "expected": r.case.check,
-                      "got": r.detail or f"score {r.score:.2f}", "trace": []}
-                     for i, r in enumerate(rep.results) if r.score < 1],
-    }
+    f = factory()
+    if sid or f.sessions:
+        return evals_payload(session("report", sid=sid))
+    p = last_persisted()
+    return evals_payload(p) if p else {"suite": "none@0", "categories": [], "iterations": [], "promotion": PROMOTION,
+                                       "team_changes": [], "failures": []}
 
 
 # --- memory, data -------------------------------------------------------------

@@ -73,7 +73,11 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         assert f.gmail is None  # no Gmail login: the app still runs
         assert "memory_recall" in f.registry.tools
         assert c.get("/api/budget").json()["phase"] in ("build", "normal")
-        assert c.get("/api/runs/latest").status_code == 404 and c.get("/api/blueprint").status_code == 404
+        assert c.get("/api/runs/latest").status_code == 404
+        assert c.get("/api/blueprint").status_code == 200 and c.get("/api/blueprint").json()["version"] == "bp-0"
+        assert c.get("/api/team").json()["agents"][0]["id"] == "manager"
+        assert c.get("/api/build").json()["log"] == [] and c.get("/api/build").json()["ladder"]
+        assert c.get("/api/outputs").json() == [] and c.get("/api/evals").json()["iterations"] == []
         assert c.get("/api/schedules").status_code == 200  # scheduler router mounted
 
         sid = c.post("/api/briefs", json={"text": "build me a thing"}).json()["session_id"]
@@ -143,6 +147,41 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
         lan = c.get("/api/health", headers={"Origin": "http://172.30.179.211:5173"})
         assert lan.headers["access-control-allow-origin"] == "http://172.30.179.211:5173"
         assert "access-control-allow-origin" not in c.get("/api/health", headers={"Origin": "http://evil.com"}).headers
+
+
+def test_restart_serves_persisted_screens(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_FACTORY_LOCAL_DIR", str(tmp_path))
+    monkeypatch.setattr(live, "_factory", None)
+    monkeypatch.setattr(live.providers, "from_settings", lambda: (Scripted(), "m"))
+    monkeypatch.setattr(main, "LOCAL_DIR", tmp_path)
+    monkeypatch.setattr(main, "SETTINGS_FILE", tmp_path / "settings.json")
+    main.TRUSTED.add("testclient")
+    with TestClient(main.app) as c:
+        f = live.factory()
+        f.memory.embed = fake_embed
+        sid = c.post("/api/briefs", json={"text": "build me a thing"}).json()["session_id"]
+        wait(c, "awaiting approval")
+        assert c.post("/api/blueprint/approve").json()["status"] == "queued"
+        s = wait(c, "done", "failed")
+        assert s["status"] == "done", s
+        team_id, brief = s["team"], s["brief"]
+    monkeypatch.setattr(live, "_factory", None)
+    with TestClient(main.app) as c:
+        live.factory().memory.embed = fake_embed
+        assert c.get("/api/briefs").json() == []
+        team = c.get("/api/team")
+        assert team.status_code == 200 and any(a["id"] == "manager" for a in team.json()["agents"])
+        assert len(team.json()["agents"]) > 1
+        bp = c.get("/api/blueprint")
+        assert bp.status_code == 200 and bp.json()["success"]
+        build = c.get("/api/build")
+        assert build.status_code == 200 and build.json()["log"] == [] and build.json()["ladder"]
+        cur = c.get("/api/briefs/current").json()
+        assert cur["brief"] == brief and cur["status"] == "done" and cur["team"] == team_id
+        assert c.get("/api/evals").status_code == 200 and c.get("/api/evals").json()["iterations"]
+        assert c.get("/api/outputs").status_code == 200
+        assert c.post("/api/blueprint/approve").status_code == 404  # restored view is not a live awaiting brief
+        assert c.get("/api/briefs/current", params={"session": sid}).status_code == 404
 
 
 def test_briefs_queue_and_cancel(tmp_path, monkeypatch):
