@@ -6,6 +6,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -d "$HOME/.local/node/bin" ] && export PATH="$HOME/.local/node/bin:$PATH"
+# Demo checkout has no .local of its own; keep using the owner's saved provider settings.
+if [ -z "${AGENT_FACTORY_LOCAL_DIR:-}" ] && [ ! -f .local/settings.json ] && [ -f /home/prajwal/src/AGENT-FACTORY/.local/settings.json ]; then
+  export AGENT_FACTORY_LOCAL_DIR=/home/prajwal/src/AGENT-FACTORY/.local
+fi
 
 if [ ! -x .venv/bin/uvicorn ] || [ ! -d frontend/node_modules ]; then
   echo "First run: installing (Python venv + UI dependencies)…"

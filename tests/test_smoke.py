@@ -12,12 +12,13 @@ def test_api_and_settings_roundtrip(tmp_path, monkeypatch):
     main.TRUSTED.add("testclient")  # TestClient's host stands in for this PC
     c = TestClient(main.app)
 
-    assert c.get("/api/health").json()["ok"] is True
+    assert c.get("/api/health").json() == {"ok": True, "mode": "mock"}
     s = c.get("/api/session").json()
     assert s["budget"]["cap"] == 1_000_000_000 and len(s["team"]["agents"]) >= 9
 
     r = c.post("/api/settings", json={"provider": "openai", "model": "gpt-5", "api_key": "sk-test-12345678"}).json()
     assert r["has_key"] and r["key_hint"] == "…5678" and "sk-test" not in str(r)
+    assert c.get("/api/health").json() == {"ok": True, "mode": "live"}
     assert c.post("/api/settings", json={"provider": "nope", "model": "x"}).status_code == 400
     assert c.get("/api/settings").json()["embeddings"] == "local"
     assert c.post("/api/settings", json={"provider": "openai", "model": "gpt-5", "embeddings": "provider"}).json()["embeddings"] == "provider"

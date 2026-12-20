@@ -85,7 +85,8 @@ def _public_settings(raw: dict) -> dict:
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"ok": True, "mode": "mock"}
+    # Saved Settings key means runs use the real provider; the scripted session is only a UI fallback.
+    return {"ok": True, "mode": "live" if _read_settings().get("api_key") else "mock"}
 
 
 @app.get("/api/session")
