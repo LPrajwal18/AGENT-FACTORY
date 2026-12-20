@@ -19,7 +19,7 @@ def _env(tmp_path, monkeypatch):
     main.TRUSTED.add("testclient")
     monkeypatch.setattr(gemini_login, "LOCAL", {"testclient"})
     gemini_oauth._token.clear()
-    return TestClient(main.app, follow_redirects=False)
+    return TestClient(main.app, base_url="http://127.0.0.1", follow_redirects=False)
 
 
 def test_gemini_login_redacts_tokens_and_locks_account(tmp_path, monkeypatch):

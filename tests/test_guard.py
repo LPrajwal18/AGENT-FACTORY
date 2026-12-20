@@ -24,7 +24,7 @@ def client(a, host):
     async def as_host(scope, receive, send):
         scope["client"] = (host, 5000)
         await a(scope, receive, send)
-    return TestClient(as_host)
+    return TestClient(as_host, base_url="http://127.0.0.1")
 
 
 def test_gateway_from_route_table(tmp_path):
@@ -44,3 +44,11 @@ def test_only_loopback_and_gateway_may_change_state(tmp_path):
     assert lan.post("/api/x").status_code == 403 and lan.post("/api/x", headers={"X-AF-Token": "nope"}).status_code == 403
     assert lan.post("/api/x", headers={"X-AF-Token": token}).json() == {"trusted": True}
     assert lan.post(f"/api/x?token={token}").status_code == 200
+
+    async def as_loopback(scope, receive, send):
+        scope["client"] = ("127.0.0.1", 5000)
+        await app()(scope, receive, send)
+
+    tunneled = TestClient(as_loopback, base_url="https://agent-factory.nport.online")
+    assert tunneled.post("/api/x").status_code == 403
+    assert tunneled.get("/api/x").json() == {"trusted": False}

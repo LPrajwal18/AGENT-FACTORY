@@ -1,12 +1,14 @@
 """Who may change state. The server listens on 0.0.0.0, so POST/PUT/PATCH/DELETE are accepted only from loopback and
 the WSL host gateway (the Windows host, so the WSL-IP URL keeps working from a Windows browser). Other LAN hosts get
 403 unless AGENT_FACTORY_ALLOW_LAN=1 and they send the token from `.local/lan-token` (header `X-AF-Token` or
-`?token=`). Trusted requests carry `scope["af_trusted"]`, which the routers' own local-only checks also accept.
+`?token=`). A public tunnel Host is never trusted, even when the tunnel process connects from loopback. Trusted
+requests carry `scope["af_trusted"]`, which the routers' own local-only checks also accept.
 """
 
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import secrets
 import socket
 import struct
@@ -31,6 +33,21 @@ def default_gateway(route_file: str | Path = "/proc/net/route") -> str | None:
     return None
 
 
+def request_host_is_local(scope) -> bool:
+    """True when the browser Host is localhost or a private LAN address, not a public tunnel name."""
+    raw = dict(scope.get("headers") or []).get(b"host", b"").decode().strip().lower()
+    if not raw:
+        return False
+    name = raw.rsplit(":", 1)[0].strip("[]")
+    if name in {"localhost", "127.0.0.1", "::1"} or name.startswith("127."):
+        return True
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return bool(ip.is_private or ip.is_loopback)
+
+
 def lan_token(local_dir: Path) -> str:
     f = local_dir / "lan-token"
     if not f.exists():
@@ -51,7 +68,8 @@ class Guard:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             host = (scope.get("client") or ("",))[0]
-            ok = host in self.trusted or bool(self.token and hmac.compare_digest(self._sent_token(scope), self.token))
+            peer_ok = host in self.trusted or bool(self.token and hmac.compare_digest(self._sent_token(scope), self.token))
+            ok = peer_ok and request_host_is_local(scope)
             scope["af_trusted"] = ok
             if not ok and scope["method"] in WRITE:
                 return await JSONResponse({"detail": "changes are accepted only from this PC"}, 403)(scope, receive, send)
