@@ -30,7 +30,7 @@ Actions (UI calls these when they exist, otherwise shows a mock toast):
 | Roll back a version | `POST /api/fleet/{team}/rollback {"version": str}` |
 | Live trace stream | `GET /api/runs/{run_id}/events` (SSE of `TraceEvent`) |
 
-Already live: `GET /api/health`, `GET /api/providers`, `GET|POST /api/settings`. Settings body: `{provider, model, api_key?, watch_folder?, embeddings?: "local"|"provider"}`. `GET /api/settings` may include `gemini_connected`; it never returns a token. `GET /api/health` is `live` when a key or Gemini Google sign-in is saved.
+Already live: `GET /api/health`, `GET /api/providers`, `GET|POST /api/settings`. Settings body: `{provider, model, api_key?, watch_folder?, embeddings?: "local"|"provider"}`. `GET /api/settings` may include `gemini_connected`; it never returns a token. `GET /api/health` is `live` when a key or Gemini Google sign-in is saved. `AGENT_FACTORY_PUBLIC_DEMO=1` lets a public demo URL start, edit, approve, and cancel briefs on the saved model key. Settings, connectors, Gemini sign-in, uploads, budget, fleet, and company changes stay local-only.
 
 Router routes. "Local" routes answer 403 unless the request comes from this machine.
 
