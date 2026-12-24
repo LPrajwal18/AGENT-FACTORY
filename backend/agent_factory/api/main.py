@@ -18,8 +18,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ..providers import OPENAI_COMPAT
+from ..providers import OPENAI_COMPAT, gemini_connected
 from . import live
+from .gemini_login import make_gemini_router
 from .guard import LOOPBACK, Guard, default_gateway, lan_token
 from .mock_session import PROVIDERS, SESSION
 
@@ -49,6 +50,7 @@ app.include_router(live.scheduler_router)
 app.include_router(live.fleet_router)
 app.include_router(live.company_router)
 app.include_router(live.connect_router)
+app.include_router(make_gemini_router())
 
 
 class SettingsIn(BaseModel):
@@ -80,13 +82,15 @@ def _public_settings(raw: dict) -> dict:
         "embeddings": raw.get("embeddings", "local"),
         "base_url": raw.get("base_url", ""),
         "stored_at": ".local/settings.json (gitignored)",
+        "gemini_connected": gemini_connected(),
     }
 
 
 @app.get("/api/health")
 def health() -> dict:
     # Saved Settings key means runs use the real provider; the scripted session is only a UI fallback.
-    return {"ok": True, "mode": "live" if _read_settings().get("api_key") else "mock"}
+    raw = _read_settings()
+    return {"ok": True, "mode": "live" if raw.get("api_key") or gemini_connected() else "mock"}
 
 
 @app.get("/api/session")

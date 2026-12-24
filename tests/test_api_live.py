@@ -55,7 +55,7 @@ def test_brief_to_outputs_end_to_end(tmp_path, monkeypatch):
     inbox.mkdir()
     (inbox / "notes.md").write_text("# Notes\n\nRock is our top genre.")
     main.TRUSTED.add("testclient")  # TestClient's host stands in for this PC
-    with TestClient(main.app) as c:
+    with TestClient(main.app, base_url="http://127.0.0.1") as c:
         f = live.factory()
         f.memory.embed = fake_embed
         deltas = []
@@ -156,7 +156,7 @@ def test_restart_serves_persisted_screens(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "LOCAL_DIR", tmp_path)
     monkeypatch.setattr(main, "SETTINGS_FILE", tmp_path / "settings.json")
     main.TRUSTED.add("testclient")
-    with TestClient(main.app) as c:
+    with TestClient(main.app, base_url="http://127.0.0.1") as c:
         f = live.factory()
         f.memory.embed = fake_embed
         sid = c.post("/api/briefs", json={"text": "build me a thing"}).json()["session_id"]
@@ -166,7 +166,7 @@ def test_restart_serves_persisted_screens(tmp_path, monkeypatch):
         assert s["status"] == "done", s
         team_id, brief = s["team"], s["brief"]
     monkeypatch.setattr(live, "_factory", None)
-    with TestClient(main.app) as c:
+    with TestClient(main.app, base_url="http://127.0.0.1") as c:
         live.factory().memory.embed = fake_embed
         assert c.get("/api/briefs").json() == []
         team = c.get("/api/team")

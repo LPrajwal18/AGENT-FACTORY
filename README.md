@@ -40,7 +40,9 @@ scripts/start.sh        # installs on first run, builds the UI, serves API + UI 
 
 Open **Settings**, pick a provider (Anthropic, OpenAI, Gemini, DeepSeek, Qwen, OpenRouter) and a model, and paste
 your key. It is saved to `.local/settings.json` (gitignored, mode 600); the API only ever shows its last 4
-characters. Then type a brief on the **Brief** screen.
+characters. For Gemini you can also **Sign in with Google** on your Cloud project: that uses the official Gemini
+API on that project, locked to the first Google account that signs in. A Gemini app or AI Pro / Ultra
+subscription is not used. Then type a brief on the **Brief** screen.
 
 Without a key the UI runs on scripted data, and the whole golden path runs offline:
 

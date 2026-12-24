@@ -1,6 +1,6 @@
 """Model vendors behind `interfaces.Provider`. One provider + model, picked in Settings, serves every agent.
 
-The API key is read only from `.local/settings.json` (written by the Settings screen, gitignored).
+The API key, and Gemini Google sign-in tokens, are read only from `.local/settings.json` (gitignored).
 """
 
 from __future__ import annotations
@@ -13,10 +13,11 @@ from ..interfaces import Provider
 from .anthropic import Anthropic
 from .common import PRICES, ContextOverflow, ProviderError
 from .fake import FakeProvider
+from .gemini_oauth import GeminiLogin, connected as gemini_connected
 from .openai_compat import OpenAICompat
 
-__all__ = ["Anthropic", "ContextOverflow", "FakeProvider", "OpenAICompat", "PRICES", "ProviderError", "make",
-           "from_settings", "settings_path"]
+__all__ = ["Anthropic", "ContextOverflow", "FakeProvider", "GeminiLogin", "OpenAICompat", "PRICES", "ProviderError",
+           "make", "from_settings", "settings_path", "gemini_connected"]
 
 # id -> (base_url, max-tokens field name, embeddings model or None)
 OPENAI_COMPAT = {
@@ -45,10 +46,14 @@ def make(provider_id: str, api_key: str, base_url: str = "") -> Provider:
 
 
 def from_settings() -> tuple[Provider, str]:
-    """The provider and model chosen in Settings. Raises if no key is saved."""
+    """The provider and model chosen in Settings. Raises if no key or Gemini login is saved."""
     path = settings_path()
     raw = json.loads(path.read_text()) if path.exists() else {}
+    model = raw.get("model", "claude-sonnet-4-5")
+    if raw.get("provider") == "gemini" and gemini_connected() and not raw.get("base_url"):
+        project = (raw.get("gemini_oauth") or {}).get("project_id") or ""
+        return GeminiLogin(project), raw.get("model", "gemini-helium")
     if not raw.get("api_key"):
-        raise LookupError("no API key saved; add one in Settings")
+        raise LookupError("no API key or Gemini Google sign-in saved; add one in Settings")
     provider = make(raw.get("provider", "anthropic"), raw["api_key"], raw.get("base_url", ""))
-    return provider, raw.get("model", "claude-sonnet-4-5")
+    return provider, model
